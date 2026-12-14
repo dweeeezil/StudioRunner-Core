@@ -42,6 +42,10 @@ uint32 sequence, then N x int16 peaks in 0.01 dBFS, -32768 = silence.
 Sequences are per zone per subscriber, start at 0, +1 per message, wrap at
 2^32. Scale (decision M6): 2^23 = 0 dBFS; only an exact 0 is silence; other
 values clamp to -32767 .. 32767.
+The zone "dyn" (2026-11-22, mask bit 3; docs/dynamics_proposal_2026-11-22.md):
+one value per dynamics SLOT, its gain reduction in 0.01 dB (>= 0, 0 = none),
+from the PL's reduction words (log2 units, 16 fraction bits); its running
+maximum is the deepest reduction of the period, as a peak is the loudest.
 
 The clock and the send function are injected, so tests drive tick() with a
 fake clock and capture datagrams without sockets or sleeps.
@@ -52,8 +56,10 @@ import struct
 import threading
 import time
 
-METER_ZONES = ("inputChannel", "busChannel", "outputChannel")   # mask bits 0, 1, 2
+METER_ZONES = ("inputChannel", "busChannel", "outputChannel", "dyn")   # mask bits 0, 1, 2, 3
+REDUCTION_ZONES = ("dyn",)           # values are reductions (log2 units, 16 fraction bits)
 FULL_SCALE = 1 << 23
+LOG2_CENTIDB = 100.0 * 20.0 * math.log10(2.0) / (1 << 16)   # one reduction LSB in 0.01 dB
 SILENCE = -32768
 LEASE_S = 5.0
 RATE_MIN, RATE_MAX = 1, 120
@@ -67,9 +73,16 @@ def centibels(peak):
     return max(-32767, min(32767, cb))
 
 
-def meter_blob(seq, peaks):
-    """The stream's blob: big-endian uint32 sequence + int16 per channel."""
-    return struct.pack(f">I{len(peaks)}h", seq & 0xFFFF_FFFF, *(centibels(p) for p in peaks))
+def reduction_centibels(raw):
+    """A reduction word (log2 units, 16 fraction bits) -> int16 0.01 dB, 0 .. 32767."""
+    return max(0, min(32767, int(math.floor(raw * LOG2_CENTIDB + 0.5))))
+
+
+def meter_blob(seq, peaks, zone=None):
+    """The stream's blob: big-endian uint32 sequence + int16 per channel
+    (per slot for a reduction zone)."""
+    enc = reduction_centibels if zone in REDUCTION_ZONES else centibels
+    return struct.pack(f">I{len(peaks)}h", seq & 0xFFFF_FFFF, *(enc(p) for p in peaks))
 
 
 def zones_from_mask(mask, available):
@@ -233,7 +246,7 @@ class MeterHub:
         from osc_codec import encode_message      # the shared codec (tools/)
         for addr, zone, seq, peaks in out:
             try:
-                self.send(encode_message(f"/{name}/meter/{zone}", [meter_blob(seq, peaks)]), addr)
+                self.send(encode_message(f"/{name}/meter/{zone}", [meter_blob(seq, peaks, zone)]), addr)
             except OSError as e:                  # display-only: never let it stop the sampler
                 self.log(f"meters: send to {addr[0]}:{addr[1]} failed: {e}")
         return len(out)

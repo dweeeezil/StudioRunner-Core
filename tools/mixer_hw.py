@@ -352,20 +352,30 @@ class InsertRouterHW(RegWindow):
     (pools), [7:0] the frames every insert point delays. ENTRY[k] at 0x100 +
     4k, 18 bits unsigned (the format is mixer_inserts' / insert_router_pkg's):
     RETURN per channel (inputs, buses, outputs, the mixer's N each), then
-    SOURCE per pool slot."""
+    SOURCE per pool slot. Rev 2 (2026-11-22, the dynamics): CONFIG[7:0] =
+    KEYED (bit p: pool p has a KEY table, after SOURCE, one entry per slot);
+    rev 1 had the frames per insert point there, which is K + 1."""
 
-    ID = 0x4952_5001
+    ID = None
+    IDS = (0x4952_5001, 0x4952_5002)
 
     def __init__(self, base, dev="/dev/mem"):
         super().__init__(base, dev)
+        if self.ident not in self.IDS:
+            raise RuntimeError(f"window at 0x{base:08x}: ID 0x{self.ident:08x}, expected the "
+                               f"insert router (wrong bitstream or address map?)")
+        self.rev = self.ident & 0xFF
         self.k = (self.config >> 24) & 0xFF
         self.slots = (self.config >> 16) & 0xFF
         self.pools = (self.config >> 8) & 0xFF
-        self.delay_frames = self.config & 0xFF
+        self.keyed = (self.config & 0xFF) if self.rev >= 2 else 0
+        self.delay_frames = self.k + 1
 
     def describe(self):
+        keyed = [p for p in range(self.pools) if (self.keyed >> p) & 1]
         return (f"insert router, K {self.k}, {self.pools} pool(s) x {self.slots} slots, "
-                f"{self.delay_frames} frames per insert point")
+                f"{self.delay_frames} frames per insert point"
+                + (f", keyed pool(s) {', '.join(map(str, keyed))}" if keyed else ""))
 
     def read_entry(self, k):
         return self.rd(REG_COEF0 + 4 * k)
@@ -435,6 +445,33 @@ class EqPoolHW(RegWindow):
         self.write_coefs(dict(words))
 
 
+class DynPoolHW(RegWindow):
+    """The dynamics (the library's lib_dynamics_regs_axil, 2026-11-22): a 4 KB
+    window. CONFIG = [31:24] slots, [23:16] lanes per entry (11), [15:8] LF,
+    [7:0] SF; COEF[k] at 0x100 + 4k, k = (2 * slot + entry) * 11 + lane,
+    23 bits (lib_dynamics_pkg). The words come from mixer_dyn."""
+
+    ID = 0x4459_5001
+
+    def __init__(self, base, dev="/dev/mem"):
+        super().__init__(base, dev)
+        self.n = (self.config >> 24) & 0xFF
+        self.lanes = (self.config >> 16) & 0xFF
+        self.lf = (self.config >> 8) & 0xFF
+        self.sf = self.config & 0xFF
+
+    def describe(self):
+        return f"dynamics, {self.n} slots, {self.lanes} lanes, LF {self.lf}, SF {self.sf}"
+
+    def set_words(self, words):
+        """words: {k: 23-bit value}; one COMMIT."""
+        n = self.n * 2 * self.lanes
+        for k in words:
+            if not 0 <= k < n:
+                raise IndexError(f"word {k} outside {n}")
+        self.write_coefs(dict(words))
+
+
 class PeakHW(RegWindow):
     """A peak-meter window (src/rtl/peak_regs_axil.sv, Phase 13): per-channel
     peak magnitudes of one zone. CONFIG = [31:24] channels, [23:16] TAP (0
@@ -496,6 +533,14 @@ class BusMeterHW(PeakHW):
 
 class OutputMeterHW(PeakHW):
     TAP = 2
+
+
+class DynMeterHW(PeakHW):
+    """The dynamics' gain-reduction meters (2026-11-22): the same peak window,
+    fed each slot's reduction (log2 units, 16 fraction bits, >= 0) instead of
+    samples, so a PEAK is the deepest reduction since the last SNAP. TAP 3."""
+    TAP = 3
+    TAP_NAMES = {3: "dynamics reduction"}
 
 
 class LinkStatHW(RegWindow):
@@ -719,13 +764,16 @@ WINDOWS = {
     "timecode":  (0x8001_1000, TimecodeHW),
     # 2026-11-17: the EQ, 8 KB (0x8001_2000 .. 0x8001_3FFF)
     "eqpool":    (0x8001_2000, EqPoolHW),
+    # 2026-11-22: the dynamics and its gain-reduction meters
+    "dynpool":   (0x8001_4000, DynPoolHW),
+    "dynmeter":  (0x8001_5000, DynMeterHW),
 }
 
 # The pools, in the router's pool order (fpgamixer_top: POOL_GAIN = 0): an
 # explicit copy, like IO_PORTS. (insert type, window). The router's CONFIG
 # must say this many pools; the router and every pool window are present
 # together (an LF8 bitstream) or not at all.
-POOLS = (("gain", "gainpool"), ("eq", "eqpool"))
+POOLS = (("gain", "gainpool"), ("eq", "eqpool"), ("dyn", "dynpool"))
 
 # The patch's windows: present together (a Phase 15 bitstream) or not at all.
 PATCH = ("inpatch", "outpatch")

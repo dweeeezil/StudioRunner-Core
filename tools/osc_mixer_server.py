@@ -209,6 +209,7 @@ import mixer_snapshots  # noqa: E402
 import mixer_inserts  # noqa: E402
 from mixer_inserts import INSERTS_MODULE, InsertRefused  # noqa: E402
 import mixer_eq  # noqa: E402
+import mixer_dyn  # noqa: E402
 import mixer_timecode  # noqa: E402
 
 DEVICE_NAME_KEY = "system/deviceName"  # as sent; requests may add a trailing slash
@@ -442,33 +443,92 @@ def eq_pool_type(slots, index=1):
                                   {name: spec.default_value() for name, spec in specs.items()}, index)
 
 
-class EqPoolDriver:
-    """Writes EQ slots to their window (mixer_hw.EqPoolHW): a slot's
-    parameters -> its 8 bands' coefficient words (mixer_eq), only the bands
-    that changed, one COMMIT per write. A band's change follows
-    mixer_eq.band_steps: the first write at once, each further one
-    FLAT_WAIT_S later, from a scheduler thread. When a wait is over the band
-    is planned again, from what the hardware holds to the slot's values in
-    the store at that moment, so a change that arrived meanwhile isn't lost
-    and still goes through flat if it needs to. A band being changed takes
-    no other write until its plan is done. direct=True (a recall; the user,
-    2026-11-17, Q2) writes the new words at once."""
+class StagedWriter:
+    """The waits of a pool driver whose changes go through steps (the EQ's
+    bands through flat, the dynamics' modes through identity; the user,
+    2026-11-22, Q-C1: one scheduler for both). A key (an EQ band, a
+    dynamics slot) with steps left is busy: it takes no other write until
+    its plan is done. After each wait, middle(words, key, step) writes the
+    next step; at the last, last(words, key) plans again from the store, so
+    a change that arrived meanwhile isn't lost. flush(words) writes them, one
+    COMMIT. A scheduler thread (start) runs the waits; tests call run_due."""
 
-    def __init__(self, hw, slots, now=None):
+    def __init__(self, wait_s, now=None, name="staged"):
         import heapq
         import time as _t
         self._heapq = heapq
-        self.hw = hw
         self.now = now or _t.monotonic
-        self.backend = None                      # the PoolBackend (set by build_inserts)
-        self.cur = {(s, b): mixer_eq.FLAT for s in range(slots) for b in range(mixer_eq.BANDS)}
-        self.akind = {key: 0 for key in self.cur}   # the type of the filter (a's) in the hardware
-        self.busy = {}                           # (slot, band) -> the words still to write
+        self.wait_s = wait_s
+        self.name = name
+        self.busy = {}                           # key -> the steps still to write
         self.heap = []
         self.cv = threading.Condition()
 
     def start(self):
-        threading.Thread(target=self._loop, name="eq-flat", daemon=True).start()
+        threading.Thread(target=self._loop, name=self.name, daemon=True).start()
+
+    def schedule(self, key, rest):
+        """key has steps left: the next one after the wait."""
+        self.busy[key] = rest
+        self._heapq.heappush(self.heap, (self.now() + self.wait_s, key))
+
+    def run_due(self, now):
+        """Every wait that is over: the key's next write, or (its last) a new
+        plan from the store's values. Called by the thread; tests call it."""
+        words = {}
+        with self.cv:
+            while self.heap and self.heap[0][0] <= now:
+                _t, key = self._heapq.heappop(self.heap)
+                rest = self.busy.get(key)
+                if not rest:
+                    continue
+                if len(rest) > 1:                    # a middle step
+                    self.middle(words, key, rest[0])
+                    self.busy[key] = rest[1:]
+                    self._heapq.heappush(self.heap, (now + self.wait_s, key))
+                    continue
+                self.busy.pop(key)                   # the last: plan again from the store
+                self.last(words, key)
+            if words:
+                self.flush(words)
+
+    def _loop(self):
+        while True:
+            with self.cv:
+                wait = (self.heap[0][0] - self.now()) if self.heap else None
+                if wait is None or wait > 0:
+                    self.cv.wait(timeout=wait)
+            self.run_due(self.now())
+
+    # the driver's
+    def middle(self, words, key, step):
+        raise NotImplementedError
+
+    def last(self, words, key):
+        raise NotImplementedError
+
+    def flush(self, words):
+        raise NotImplementedError
+
+
+class EqPoolDriver(StagedWriter):
+    """Writes EQ slots to their window (mixer_hw.EqPoolHW): a slot's
+    parameters -> its 8 bands' coefficient words (mixer_eq), only the bands
+    that changed, one COMMIT per write. A band's change follows
+    mixer_eq.band_steps: the first write at once, each further one
+    FLAT_WAIT_S later (StagedWriter). When a wait is over the band is
+    planned again, from what the hardware holds to the slot's values in the
+    store at that moment, so a change that arrived meanwhile isn't lost and
+    still goes through flat if it needs to. A band being changed takes no
+    other write until its plan is done. direct=True (a recall; the user,
+    2026-11-17, Q2) writes the new words at once."""
+
+    def __init__(self, hw, slots, now=None):
+        super().__init__(mixer_eq.FLAT_WAIT_S, now, "eq-flat")
+        self.hw = hw
+        self.backend = None                      # the PoolBackend (set by build_inserts)
+        self.cur = {(s, b): mixer_eq.FLAT for s in range(slots) for b in range(mixer_eq.BANDS)}
+        self.akind = {key: 0 for key in self.cur}   # the type of the filter (a's) in the hardware
 
     def _put(self, words, s, b, w, kind_new, new):
         for j, x in enumerate(w):
@@ -487,8 +547,7 @@ class EqPoolDriver:
             return
         self._put(words, s, b, steps[0], kind, new)
         if len(steps) > 1:
-            self.busy[key] = steps[1:]
-            self._heapq.heappush(self.heap, (self.now() + mixer_eq.FLAT_WAIT_S, s, b))
+            self.schedule(key, steps[1:])
         else:
             self.busy.pop(key, None)
 
@@ -511,36 +570,89 @@ class EqPoolDriver:
             self.cv.notify()
         return params
 
-    def run_due(self, now):
-        """Every wait that is over: the band's next write, or (its last) a new
-        plan from the store's values. Called by the thread; tests call it."""
+    def middle(self, words, key, step):          # a middle step: the new filter, still flat
+        s, b = key
+        self._put(words, s, b, step, self.akind[key], step)
+
+    def last(self, words, key):
+        s, b = key
+        p = self.backend.params_of(s, self.backend.state) if self.backend else {}
+        new, kind = mixer_eq.bands_of(p)[b]
+        self._plan(words, s, b, new, kind)
+
+    def flush(self, words):
+        self.hw.set_words(words)
+
+
+def dyn_pool_type(slots, index, n_in, n_bus):
+    """The dynamics (docs/dynamics_proposal_2026-11-22.md): 12 modules per
+    slot (mixer_dyn), whose defaults are the identity (a compressor at 1:1).
+    Keyed (the router's KEY table), linked through virtual groups, and a
+    removal waits mixer_dyn.FADE_S (the smoother and the 20 ms release)."""
+    specs = mixer_dyn.module_specs(ModuleSpec, n_in, n_bus)
+    return mixer_inserts.PoolType("dyn", slots, specs,
+                                  {name: spec.default_value() for name, spec in specs.items()}, index,
+                                  keyed=True, links=True, fade_s=mixer_dyn.FADE_S)
+
+
+class DynPoolDriver(StagedWriter):
+    """Writes dynamics slots to their window (mixer_hw.DynPoolHW): a slot's
+    parameters and its link id -> its 14 words (mixer_dyn), only the slots
+    that changed, one COMMIT per write. A mode change of a sounding slot
+    goes through identity (mixer_dyn.steps): identity in the old mode at
+    once, the new words STEP_WAIT_S later (StagedWriter). direct=True (a
+    recall) writes the new words at once. link_of(slot) -> the slot's link
+    id (build_inserts sets it; 0 = its own detector)."""
+
+    def __init__(self, hw, slots, now=None):
+        super().__init__(mixer_dyn.STEP_WAIT_S, now, "dyn-steps")
+        self.hw = hw
+        self.backend = None
+        self.link_of = lambda s: 0
+        self.cur = {s: (0,) * 14 for s in range(slots)}   # the reset bank: all zero, identity
+
+    def _put(self, words, s, w):
+        words.update(mixer_dyn.bank(s, w))
+        self.cur[s] = tuple(w)
+
+    def _plan(self, words, s, new):
+        steps = mixer_dyn.steps(self.cur[s], new)
+        while steps and tuple(steps[0]) == self.cur[s]:
+            steps.pop(0)
+        if not steps:
+            self.busy.pop(s, None)
+            return
+        self._put(words, s, steps[0])
+        if len(steps) > 1:
+            self.schedule(s, steps[1:])
+        else:
+            self.busy.pop(s, None)
+
+    def write(self, params, direct=False):
         words = {}
         with self.cv:
-            while self.heap and self.heap[0][0] <= now:
-                _t, s, b = self._heapq.heappop(self.heap)
-                key = (s, b)
-                rest = self.busy.get(key)
-                if not rest:
-                    continue
-                if len(rest) > 1:                    # a middle step: the new filter, still flat
-                    self._put(words, s, b, rest[0], self.akind[key], rest[0])
-                    self.busy[key] = rest[1:]
-                    self._heapq.heappush(self.heap, (now + mixer_eq.FLAT_WAIT_S, s, b))
-                    continue
-                self.busy.pop(key)                   # the last: plan again from the store
-                p = self.backend.params_of(s, self.backend.state) if self.backend else {}
-                new, kind = mixer_eq.bands_of(p)[b]
-                self._plan(words, s, b, new, kind)
+            for s, p in params.items():
+                new = mixer_dyn.words(p, self.link_of(s))
+                if direct:
+                    self.busy.pop(s, None)
+                    if new != self.cur[s]:
+                        self._put(words, s, new)
+                elif s not in self.busy:
+                    self._plan(words, s, new)
             if words:
                 self.hw.set_words(words)
+            self.cv.notify()
+        return params
 
-    def _loop(self):
-        while True:
-            with self.cv:
-                wait = (self.heap[0][0] - self.now()) if self.heap else None
-                if wait is None or wait > 0:
-                    self.cv.wait(timeout=wait)
-            self.run_due(self.now())
+    def middle(self, words, key, step):
+        self._put(words, key, step)
+
+    def last(self, words, key):
+        p = self.backend.params_of(key, self.backend.state) if self.backend else {}
+        self._plan(words, key, mixer_dyn.words(p, self.link_of(key)))
+
+    def flush(self, words):
+        self.hw.set_words(words)
 
 
 class PoolBackend:
@@ -557,6 +669,10 @@ class PoolBackend:
         self.driver = driver
         self.pending = set()
         self.state = None        # the parameter store (seed_and_push): a write needs every module
+
+    @property
+    def n(self):                 # the slots (a meter zone's size: the dynamics' reductions)
+        return self.ptype.slots
 
     def describe(self):
         return (ZoneSpec("pool", tuple(self.ptype.modules), count=self.ptype.slots),
@@ -1040,10 +1156,12 @@ def build_inserts(use_hw, backends, enabled=True):
     if not enabled or not all(isinstance(b, GainBackend) for b in channel):
         return None
     n = {z: backends[z].n for z in LEVEL_ZONES}
+    n_in, n_bus = n["inputChannel"], n["busChannel"]
     if not use_hw:
         pools = {"gain": gain_pool_type(INSERT_SLOTS, SIM_MAX_DB, 0),
-                 "eq": eq_pool_type(INSERT_SLOTS, 1)}
-        drivers = {"gain": None, "eq": None}
+                 "eq": eq_pool_type(INSERT_SLOTS, 1),
+                 "dyn": dyn_pool_type(INSERT_SLOTS, 2, n_in, n_bus)}
+        drivers = {"gain": None, "eq": None, "dyn": None}
         k = INSERT_K
     else:
         import mixer_hw
@@ -1071,21 +1189,45 @@ def build_inserts(use_hw, backends, enabled=True):
                                        f"Q.{mixer_eq.AF} / Q.{mixer_eq.MF}")
                 pools[typ] = eq_pool_type(w.n, index)
                 drivers[typ] = EqPoolDriver(w, w.n)
+            elif typ == "dyn":
+                if w.lanes != mixer_dyn.NL or (w.lf, w.sf) != (mixer_dyn.LF, mixer_dyn.SF):
+                    raise RuntimeError(f"{w.describe()}: mixer_dyn is {mixer_dyn.NL} lanes, "
+                                       f"LF {mixer_dyn.LF}, SF {mixer_dyn.SF}")
+                pools[typ] = dyn_pool_type(w.n, index, n_in, n_bus)
+                drivers[typ] = DynPoolDriver(w, w.n)
             else:
                 raise RuntimeError(f"no driver for insert type {typ!r}")
+            if bool((router.keyed >> index) & 1) != pools[typ].keyed:
+                raise RuntimeError(f"{router.describe()}: pool {index} ({typ}) "
+                                   f"{'has' if pools[typ].keyed else 'lacks'} a key in mixer_hw.POOLS")
         k = router.k
         ROUTER = router
     for typ, ptype in pools.items():
         backends[typ] = PoolBackend(ptype, drivers[typ])
-        if isinstance(drivers[typ], EqPoolDriver):
+        if isinstance(drivers[typ], StagedWriter):
             drivers[typ].backend = backends[typ]
             drivers[typ].start()
     for b in channel:
         b.inserts = True
+    ins = mixer_inserts.Inserts(k, pools, n)
+    # keys and linked detectors (docs/dynamics_proposal_2026-11-22.md sec. 11.2),
+    # from the store at the moment they are needed
+    def key_of(t, s):
+        b = backends[t]
+        return mixer_dyn.key_of(b.params_of(s, b.state), n_in, n_bus) if b.state is not None else None
+
+    def vgroup_of(zone, ch):                 # the store every backend shares (seed_and_push)
+        st = next((b.state for b in backends.values()
+                   if isinstance(b, PoolBackend) and b.state is not None), None)
+        return st.get(f"{zone}/{ch}/vgroup", default=0) if st is not None else 0
+    ins.key_of = key_of
+    for typ, ptype in pools.items():
+        if ptype.links and isinstance(drivers[typ], DynPoolDriver):
+            drivers[typ].link_of = lambda s, typ=typ: ins.links(typ, vgroup_of)[s]
     if ROUTER is not None:
         WORKER = InsertWorker(ROUTER, backends)
         WORKER.start()
-    return mixer_inserts.Inserts(k, pools, n)
+    return ins
 
 
 class InsertWorker(threading.Thread):
@@ -1124,6 +1266,11 @@ class InsertWorker(threading.Thread):
         for t, params in by_type.items():
             self.backends[t].write_hw(params)
 
+    def fade_of(self, slots):
+        """How long these slots take to reach exact identity: their types'
+        fade_s (the dynamics: its release too), else FADE_S (the smoother)."""
+        return max([FADE_S] + [self.backends[t].ptype.fade_s for t, _s in slots])
+
     def execute(self, plan):
         import time as _t
         fade_until = 0.0
@@ -1132,7 +1279,7 @@ class InsertWorker(threading.Thread):
             kind = step[0]
             if kind == "identity":
                 self.pool_identity(step[1])
-                fade_until = _t.monotonic() + FADE_S
+                fade_until = max(fade_until, _t.monotonic() + self.fade_of(step[1]))
             elif kind == "dip":
                 for zone, ch in step[1]:
                     b = self.backends[zone]
@@ -1141,7 +1288,7 @@ class InsertWorker(threading.Thread):
                         b.hw.set_db(ch, OFF_DB)
                 fade_until = _t.monotonic() + FADE_S
             elif kind == "wait_fade":
-                ready = max([fade_until] + [self.freed_at.get(s, 0.0) + FADE_S for s in later])
+                ready = max([fade_until] + [self.freed_at.get(s, 0.0) + self.fade_of([s]) for s in later])
                 delay = ready - _t.monotonic()
                 if delay > 0:
                     _t.sleep(delay)
@@ -1174,6 +1321,8 @@ class InsertWorker(threading.Thread):
                 now = _t.monotonic()
                 for x in free:
                     self.freed_at[x] = now
+        if INSERTS is not None and self.state is not None:
+            refresh_links(self.state)        # chains changed: linked detectors follow them
 
 
 # The system zone's settings (standard: "The system zone"). deviceName is
@@ -1435,9 +1584,34 @@ def apply_set(tail, value, state, registry, reply, via):
                 registry.broadcast(encode_message(f"/{state.mixer_name}/set/{t.path}",
                                                   [stored[t.path]]))
             applied = stored[param.path]
+        after_set(param, state)
     if VERBOSE:
         log(f"    [{via}] SET {param.path} = {applied!r}"
             + (f" (+{len(targets) - 1} more)" if len(targets) > 1 else ""))
+
+
+def after_set(param, state):
+    """What a stored set changes beyond its own parameter
+    (docs/dynamics_proposal_2026-11-22.md sec. 11.2): a key (dyn_key) is an
+    entry of the router's KEY table (a COMMIT, no dip); a channel's virtual
+    group decides which linked slots share a detector."""
+    if INSERTS is None:
+        return
+    if param.module == "dyn_key":
+        if WORKER is not None:
+            WORKER.submit([("tables", INSERTS.tables()), ("settle",)], state)
+    elif param.module == "vgroup":
+        refresh_links(state)
+
+
+def refresh_links(state):
+    """Every slot in use of a linked pool type gets its link id again (a
+    driver writes only what changed)."""
+    for t, ptype in INSERTS.pools.items():
+        b = BACKENDS.get(t)
+        if ptype.links and isinstance(b, PoolBackend) and b.driver is not None:
+            used = [s for s in range(ptype.slots) if INSERTS.is_used(t, s) and s not in b.pending]
+            b.write_hw({s: b.params_of(s, state) for s in used})
 
 
 def set_inserts(param, text, state, registry, reply, via):
@@ -2115,9 +2289,17 @@ def build_meter_source(use_hw, kind, backends, state):
         if not found:
             log("No meter windows (a bitstream from before Phase 13): no meters")
             return None
-        if len(found) != len(mixer_meters.METER_ZONES):
-            missing = [z for z in mixer_meters.METER_ZONES if z not in found]
+        channel_zones = mixer_meters.METER_ZONES[:len(mixer_hw.METERS)]
+        if len(found) != len(channel_zones):
+            missing = [z for z in channel_zones if z not in found]
             raise RuntimeError(f"meters incomplete: none for {', '.join(missing)}")
+        # 2026-11-22: the dynamics' reductions, with the dynamics pool only
+        if isinstance(backends.get("dyn"), PoolBackend):
+            try:
+                found["dyn"] = mixer_hw.open_window("dynmeter")
+                log(f"PL window 'dynmeter' at 0x{found['dyn'].base:08x}: {found['dyn'].describe()}")
+            except mixer_hw.WindowAbsent:
+                raise RuntimeError("the dynamics pool has no meter window 'dynmeter'")
         for zone, w in found.items():
             if sizes.get(zone) != w.n:
                 raise RuntimeError(f"{zone} meter has {w.n} channels, the zone {sizes.get(zone)}")

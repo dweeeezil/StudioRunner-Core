@@ -17,6 +17,8 @@
 //   10 M_AXI_INSERT (the insert router) / 11 M_AXI_GPOOL (the gain pool, LF8)
 //   12 M_AXI_EQPOOL (the EQ, 8 KB; 2026-11-17)
 //   13 M_AXI_TIMECODE (the timecode display; 2026-11-18)
+//   14 M_AXI_DYNPOOL (the dynamics pool) / 15 M_AXI_DYNMTR (its gain-reduction
+//      meters; 2026-11-22)
 // -----------------------------------------------------------------------------
 `timescale 1ns / 1ps
 
@@ -59,9 +61,11 @@ module ps_sys_wrapper (
     `AXIL_MASTER_PORTS(M_AXI_INSERT),
     `AXIL_MASTER_PORTS(M_AXI_GPOOL),
     `AXIL_MASTER_PORTS(M_AXI_EQPOOL),
-    `AXIL_MASTER_PORTS(M_AXI_TIMECODE)
+    `AXIL_MASTER_PORTS(M_AXI_TIMECODE),
+    `AXIL_MASTER_PORTS(M_AXI_DYNPOOL),
+    `AXIL_MASTER_PORTS(M_AXI_DYNMTR)
 );
-    localparam int NM = 14;
+    localparam int NM = 16;
 
     initial begin ctrl_aclk = 0; ctrl_aresetn = 0; #100 ctrl_aresetn = 1; end
     always #5 ctrl_aclk = ~ctrl_aclk;
@@ -93,6 +97,8 @@ module ps_sys_wrapper (
     `AXIL_MASTER_BIND(M_AXI_EQPOOL, 12)
     `AXIL_MASTER_BIND(M_AXI_GPOOL, 11)
     `AXIL_MASTER_BIND(M_AXI_TIMECODE, 13)
+    `AXIL_MASTER_BIND(M_AXI_DYNPOOL, 14)
+    `AXIL_MASTER_BIND(M_AXI_DYNMTR, 15)
 
     int bus_errors = 0;   // non-OKAY responses
 

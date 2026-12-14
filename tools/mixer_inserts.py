@@ -70,12 +70,20 @@ class InsertRefused(Exception):
 class PoolType:
     """One processor kind. modules: {name: ModuleSpec} (the zone's modules,
     in order); identity: {module: value} that makes the processor exact
-    identity (bit-exact pass-through); index: the router's pool number."""
+    identity (bit-exact pass-through); index: the router's pool number.
+    keyed: the pool has a KEY table (the router's CONFIG says which), and
+    key_of(slot) names each slot's key; links: slots at the same chain
+    position on the members of a virtual group share a detector (link ids);
+    fade_s: how long a slot takes to reach exact identity after its
+    identity values are written (0: the server's default, the smoother's)."""
     name: str
     slots: int
     modules: dict
     identity: dict
     index: int
+    keyed: bool = False
+    links: bool = False
+    fade_s: float = 0.0
 
     def __post_init__(self):
         if not _TYPE_NAME.match(self.name):
@@ -161,6 +169,7 @@ class Inserts:
         self.n = dict(n)
         self.chains = {}           # (zone, ch) -> [(type, slot)]
         self.owner = {}            # (type, slot) -> (zone, ch, position)
+        self.key_of = None         # (type, slot) -> None or (zone, ch): keyed pools' keys (the server's)
 
     # ----- state -----
     def chain(self, zone, ch):
@@ -270,18 +279,48 @@ class Inserts:
             self.set_chain(zone, m, chain)
 
     # ----- the router's tables -----
-    def tables(self):
-        """{word: entry} for every word of the router's table (insert_router_pkg layout)."""
+    def tables(self, key_of=None):
+        """{word: entry} for every word of the router's table (insert_router_pkg
+        layout). key_of(type, slot) -> None (the slot's own input) or (zone,
+        ch): a keyed pool's KEY entries (docs/dynamics_proposal_2026-11-22.md
+        sec. 11.1). A slot at position j of a chain of n reads its main
+        sample at age K - n + j; its key, a channel of the same zone, at the
+        same age (sample-exact); of an earlier zone at that age + K + 1 per
+        zone between them, of a later zone that age - (K + 1) per zone, both
+        clamped to 0 .. K (the history holds no more): the key is then a few
+        samples early or late, which detection doesn't hear."""
+        key_of = key_of or self.key_of
         base = {}
         off = 0
         for zone in ZONES:
             base[zone] = off
             off += self.n[zone]
         src_base = off
-        words = {k: 0 for k in range(src_base + sum(p.slots for p in self.pools.values()))}
+        n_src = sum(p.slots for p in self.pools.values())
+        keyed = sorted((p.index, t) for t, p in self.pools.items() if p.keyed)
+        key_base = {}
+        koff = src_base + n_src
+        for _i, t in keyed:
+            key_base[t] = koff
+            koff += self.pools[t].slots
+        words = {k: 0 for k in range(koff)}
         pool_base = {}
         for t, p in self.pools.items():
             pool_base[t] = src_base + p.index * p.slots
+        if key_of is not None:
+            for t in key_base:
+                for s in range(self.pools[t].slots):
+                    who = self.owner.get((t, s))
+                    key = key_of(t, s) if who is not None else None
+                    if key is None:
+                        continue
+                    zone, ch, pos = who
+                    kz, kc = key
+                    if not 0 <= int(kc) < self.n.get(kz, 0):
+                        continue                          # a channel the mixer lacks: its own input
+                    n = len(self.chains[(zone, ch)])
+                    age = self.k - n + pos + (ZONES.index(zone) - ZONES.index(kz)) * (self.k + 1)
+                    words[key_base[t] + s] = entry_zone(kz, int(kc), max(0, min(self.k, age)))
         for (zone, ch), chain in self.chains.items():
             if not chain:
                 continue
@@ -295,6 +334,33 @@ class Inserts:
             lt, ls = chain[-1]
             words[base[zone] + ch] = entry_slot(self.pools[lt].index, ls)
         return words
+
+    # ----- linked detectors -----
+    def links(self, typ, vgroup_of):
+        """{slot: link id} for a pool type with links: the slots at the same
+        chain position on two or more members of one virtual group (per
+        zone) share an id, 1 .. 31 in a stable order (zone, group, position);
+        every other slot of the type 0 (its own detector). vgroup_of(zone,
+        ch) -> the channel's vgroup (0 = none)."""
+        out = {s: 0 for s in range(self.pools[typ].slots)}
+        if not self.pools[typ].links:
+            return out
+        sets = {}
+        for (zone, ch), chain in self.chains.items():
+            g = int(vgroup_of(zone, ch) or 0)
+            if g == 0:
+                continue
+            for pos, (t, s) in enumerate(chain):
+                if t == typ:
+                    sets.setdefault((ZONES.index(zone), g, pos), []).append(s)
+        nid = 0
+        for key in sorted(sets):
+            if len(sets[key]) < 2 or nid == 31:
+                continue
+            nid += 1
+            for s in sets[key]:
+                out[s] = nid
+        return out
 
     # ----- the edit plan -----
     def plan(self, res):

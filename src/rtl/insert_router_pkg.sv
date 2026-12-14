@@ -34,6 +34,16 @@
 //   RETURN buses   N_I .. N_I+N_B-1
 //   RETURN outputs N_I+N_B .. N_I+N_B+N_O-1
 //   SOURCE pool p  N_I+N_B+N_O + p*S + s
+//   KEY    pool p  N_I+N_B+N_O + NP*S + kidx(KEYED, p)*S + s   (keyed pools only)
+//
+// ----- Keys (2026-11-22, the dynamics pool: docs/dynamics_proposal_2026-11-22.md
+// sec. 11) -----
+// A pool whose bit is set in KEYED gets a KEY table (one entry per slot) and
+// a key stream beside its input stream, beat for beat (the same cycles, the
+// same slots). A KEY entry has SOURCE's format: kind 1 = a zone channel's
+// history at an age, kind 2 = a slot's previous run, kind 0 = the slot's own
+// input (the key stream repeats the input). A pool without a key bit: its
+// key stream is its input. kidx(KEYED, p) = the keyed pools below p.
 // -----------------------------------------------------------------------------
 package insert_router_pkg;
 
@@ -65,6 +75,19 @@ package insert_router_pkg;
         return {KIND_SLOT, 4'(pool), 4'd0, 8'(slot)};
     endfunction
     localparam logic [EW-1:0] ENT_DRY = '0;
+    localparam logic [EW-1:0] ENT_SELF = '0;     // a KEY entry: the slot's own input
+
+    // keyed pools: how many (of np), and how many below pool p
+    function automatic int nkeyed(input logic [15:0] keyed, input int np);
+        int n = 0;
+        for (int p = 0; p < np; p++) if (keyed[p]) n++;
+        return n;
+    endfunction
+    function automatic int kidx(input logic [15:0] keyed, input int p);
+        int n = 0;
+        for (int q = 0; q < p; q++) if (keyed[q]) n++;
+        return n;
+    endfunction
 
     // Whether the router's frame rules hold: each zone's send stream lies
     // inside its own frame (beats 1 .. FRAME cycles after the strobe; a chain

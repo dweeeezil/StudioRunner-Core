@@ -134,10 +134,12 @@ foreach d {src/rtl src/sim src/lib/rtl src/lib/sim constraints scripts} {
 # The library's primitives (submodule HDL-DSP-Library at src/lib, library
 # step 3) are RTL like ours; its TBs stay out. Since LF8 (2026-10-31) the
 # template block is RTL too: it is the gain pool (lib_template*, not its TB);
-# since 2026-11-17 the EQ block (blocks/svf_eq, not its TB) is pool 1.
+# since 2026-11-17 the EQ block (blocks/svf_eq, not its TB) is pool 1;
+# since 2026-11-22 the dynamics block (blocks/dynamics, not its TB) is pool 2.
 set rtl_files [concat [glob -nocomplain src/rtl/*.sv] [glob -nocomplain src/lib/rtl/*.sv] \
                       [glob -nocomplain src/lib/template/lib_template*.sv] \
-                      [glob -nocomplain src/lib/blocks/svf_eq/lib_svf_eq*.sv]]
+                      [glob -nocomplain src/lib/blocks/svf_eq/lib_svf_eq*.sv] \
+                      [glob -nocomplain src/lib/blocks/dynamics/lib_dynamics*.sv]]
 set rtl_files [lsearch -all -inline -not -glob $rtl_files *tb_lib_*.sv]
 
 # Sim files: everything in src/sim (and the library's sim/) EXCEPT the
@@ -727,7 +729,7 @@ zynq_ultra_ps_e_0/Data/SEG_${port}_Reg]] (4K) on [format "M%02d" $mi]"
     set smc2 [create_bd_cell -type ip \
         -vlnv [get_ipdefs -filter {NAME == smartconnect}] ctrl_smc2]
     set_property -dict [list CONFIG.NUM_SI {1} \
-        CONFIG.NUM_MI [expr {6 + ($include_link3 ? 1 : 0)}]] $smc2
+        CONFIG.NUM_MI [expr {8 + ($include_link3 ? 1 : 0)}]] $smc2
     connect_bd_net [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] [get_bd_pins $smc2/aclk]
     connect_bd_net [get_bd_pins $rst/interconnect_aresetn] [get_bd_pins $smc2/aresetn]
     connect_bd_intf_net [get_bd_intf_pins $smc/[format "M%02d_AXI" $mi]] \
@@ -738,10 +740,13 @@ zynq_ultra_ps_e_0/Data/SEG_${port}_Reg]] (4K) on [format "M%02d" $mi]"
     # LF8 (2026-10-31): the insert router's tables and the gain pool;
     # 2026-11-17: the EQ pool, 8 KB (1,536 coefficients), on an 8 KB boundary.
     # 2026-11-18: the timecode display.
+    # 2026-11-22: the dynamics pool and its gain-reduction meters
+    # (docs/dynamics_proposal_2026-11-22.md sec. 11).
     # Each entry: port, offset, range.
     set ports2 {M_AXI_INPATCH 0x8000D000 4K M_AXI_OUTPATCH 0x8000E000 4K
                 M_AXI_INSERT 0x8000F000 4K M_AXI_GPOOL 0x80010000 4K
-                M_AXI_EQPOOL 0x80012000 8K M_AXI_TIMECODE 0x80011000 4K}
+                M_AXI_EQPOOL 0x80012000 8K M_AXI_TIMECODE 0x80011000 4K
+                M_AXI_DYNPOOL 0x80014000 4K M_AXI_DYNMTR 0x80015000 4K}
     if {$include_link3} { lappend ports2 M_AXI_LINK3STAT 0x8000C000 4K }
     set mi2 0
     foreach {port offset range} $ports2 {

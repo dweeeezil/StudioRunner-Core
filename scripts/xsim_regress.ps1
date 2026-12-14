@@ -30,10 +30,12 @@ $mixcore = @("pcm_matrix_pkg","mixer_core_pkg","pcm_pack2stream","pcm_stream2pac
 $mxsim   = "$sim\matrix_packed_sim.sv"   # the single matrix between the converters (matrix TBs)
 $lt      = "$root\src\lib\template"   # the template block: the gain pool since LF8
 $leq     = "$root\src\lib\blocks\svf_eq"   # the EQ: pool 1 since 2026-11-17
+$ldy     = "$root\src\lib\blocks\dynamics" # the dynamics: pool 2 since 2026-11-22
 $coreRtl = $mixcore + @("$lr\coef_flat_reader.sv","$lr\coef_smooth.sv",
                         "$rtl\insert_router_pkg.sv","$rtl\insert_router.sv",
                         "$lt\lib_template_pkg.sv","$lt\lib_template.sv",
-                        "$leq\lib_svf_eq_pkg.sv","$leq\lib_svf_eq.sv") + (@(
+                        "$leq\lib_svf_eq_pkg.sv","$leq\lib_svf_eq.sv",
+                        "$ldy\lib_dynamics_pkg.sv","$ldy\lib_dynamics.sv") + (@(
                          "reset_sync","audio_clocking","fpgamixer_top") |
                        ForEach-Object { "$rtl\$_.sv" })
 
@@ -58,7 +60,7 @@ $targets = [ordered]@{
   ltc         = @("tb_ltc_decoder",      "", @("$rtl\ltc_decoder.sv","$sim\tb_ltc_decoder.sv"))
   tcregs      = @("tb_timecode_regs",    "", @("$rtl\ltc_decoder.sv","$rtl\coef_bank_handoff.sv","$rtl\axil_reg_window.sv","$rtl\timecode_regs_axil.sv","$sim\tb_timecode_regs.sv"))
   router      = @("tb_insert_router",    "", @("$rtl\pcm_matrix_pkg.sv","$rtl\mixer_core_pkg.sv","$rtl\insert_router_pkg.sv","$rtl\insert_router.sv","$lr\coef_bank_ram.sv","$sim\tb_insert_router.sv"))
-  topwin      = @("tb_top_windows",      "INCLUDE_PS", ($coreRtl + @("$lr\coef_bank_ram.sv","$lr\axil_coef_window.sv","$rtl\matrix_regs_axil.sv","$rtl\gain_regs_axil.sv","$rtl\pcm_peak.sv","$rtl\peak_regs_axil.sv","$rtl\patch_regs_axil.sv","$rtl\insert_router_regs_axil.sv","$lt\lib_template_regs_axil.sv","$leq\lib_svf_eq_regs_axil.sv","$rtl\ltc_decoder.sv","$rtl\coef_bank_handoff.sv","$rtl\axil_reg_window.sv","$rtl\timecode_regs_axil.sv","$sim\ps_sys_wrapper_stub.sv","$sim\clk_wiz_audio_stub.sv","$sim\tb_top_windows.sv")))
+  topwin      = @("tb_top_windows",      "INCLUDE_PS", ($coreRtl + @("$lr\coef_bank_ram.sv","$lr\axil_coef_window.sv","$rtl\matrix_regs_axil.sv","$rtl\gain_regs_axil.sv","$rtl\pcm_peak.sv","$rtl\peak_regs_axil.sv","$rtl\patch_regs_axil.sv","$rtl\insert_router_regs_axil.sv","$lt\lib_template_regs_axil.sv","$leq\lib_svf_eq_regs_axil.sv","$ldy\lib_dynamics_regs_axil.sv","$rtl\ltc_decoder.sv","$rtl\coef_bank_handoff.sv","$rtl\axil_reg_window.sv","$rtl\timecode_regs_axil.sv","$sim\ps_sys_wrapper_stub.sv","$sim\clk_wiz_audio_stub.sv","$sim\tb_top_windows.sv")))
 }
 
 function Invoke-Limited([string]$dir, [scriptblock]$block, [object[]]$argsList, [int]$seconds) {
