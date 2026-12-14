@@ -1,5 +1,5 @@
 From 710673c8f77653f2365ec6b1bfe47152ac6b0a86 Mon Sep 17 00:00:00 2001
-From: Alexander Kelly <kelly.j.alex@gmail.com>
+From: Alexander Kelly <109198397+dweeeezil@users.noreply.github.com>
 Date: Sat, 26 Sep 2026 12:47:49 -0700
 Subject: [PATCH] usb: gadget: f_uac2: add optional single clock source
 
