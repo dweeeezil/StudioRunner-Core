@@ -175,6 +175,14 @@ INHERIT += "rm_work"       # deletes per-recipe work dirs after they build; save
 IMAGE_INSTALL:append = " linuxptp ethtool"
 ```
 
+**The bench login's password hash** (needed once `meta-fpgamixer` is in the build, with `FPGAMIXER_BENCH = 1`, the default). It is deliberately kept out of the public repo, so it lives only here. Run this in the VM; `openssl` prompts for the password, so it stays out of the shell history:
+
+```bash
+h=$(openssl passwd -6) && printf 'FPGAMIXER_BENCH_PW_HASH = "%s"\n' "${h//\$/\\\$}" >> ~/edf/2026.1/build/conf/local.conf
+```
+
+Without it, bitbake skips `edf-linux-disk-image` and names the reason (`recipes-extended/images/edf-linux-disk-image.bbappend`).
+
 Build, inside tmux (one bitbake call builds both):
 
 ```bash

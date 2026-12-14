@@ -42,14 +42,28 @@ IMAGE_INSTALL:append = " fpgamixer-osc fpgamixer-usb-gadget fpgamixer-usb-bridge
 # straight after a flash.
 #
 # This replaces EDF's EXTRA_USERS_PARAMS (set there with ?=), keeping its
-# groups; its sudoers rule (EXTRA_USERS_SUDOERS) is untouched. The value is a
-# SHA-512 crypt hash with a fixed salt so builds are reproducible:
-#   openssl passwd -6 -salt fpgamixerbench '<password>'
-# '$' is escaped as extrausers.bbclass documents (PASSWD = "\$X\$ab\$cd").
-# Anyone with the repo can recover a short password from this hash: it is a
-# bench convenience, not security. A non-bench build (FPGAMIXER_BENCH = "0")
-# keeps EDF's behaviour.
-FPGAMIXER_BENCH_PW_HASH = "\$6\$fpgamixerbench\$zikEG7ZdSxk.e34tdhwwTIPp/ygESEijrGVMpPXAt2I18lhwmcKPYJZbCiJ.tIEKNPahs2.stXTCeRWwXulGn1"
+# groups; its sudoers rule (EXTRA_USERS_SUDOERS) is untouched. A non-bench
+# build (FPGAMIXER_BENCH = "0") keeps EDF's behaviour.
+#
+# The password's hash is NOT in the repo (the repo is public; it was here until
+# 2026-12-14, and that password is retired). It lives only in the build VM's
+# local.conf, which scripts/sync_buildhost.sh never touches:
+#   FPGAMIXER_BENCH_PW_HASH = "\$6\$<salt>\$<hash>"
+# a SHA-512 crypt hash with every '$' escaped, as extrausers.bbclass documents
+# (PASSWD = "\$X\$ab\$cd"). One way to add it, on the VM (openssl prompts, so
+# the password stays out of the shell history):
+#   h=$(openssl passwd -6) && printf 'FPGAMIXER_BENCH_PW_HASH = "%s"\n' \
+#       "${h//\$/\\\$}" >> ~/edf/2026.1/build/conf/local.conf
+# Without it a bench build skips this image (bitbake names the reason) rather
+# than shipping a card nobody can log into; other targets are unaffected.
+FPGAMIXER_BENCH_PW_HASH ??= ""
+
+python () {
+    if d.getVar('FPGAMIXER_BENCH') == '1' and not d.getVar('FPGAMIXER_BENCH_PW_HASH'):
+        raise bb.parse.SkipRecipe("FPGAMIXER_BENCH = 1 needs FPGAMIXER_BENCH_PW_HASH in "
+                                  "the build's local.conf (the bench login's password hash, "
+                                  "see edf-linux-disk-image.bbappend); it is not in the repo")
+}
 
 FPGAMIXER_BENCH_USERS = "\
     useradd -p '${FPGAMIXER_BENCH_PW_HASH}' amd-edf; \
