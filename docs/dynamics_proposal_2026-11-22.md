@@ -1,6 +1,6 @@
 # Proposal: dynamics, the third insert type (2026-11-22)
 
-**State: DECIDED 2026-11-22 (Q1–Q8, §8, §10). Step A done (§9). Step B built and verified in simulation the same day (§10.1: bit-exact in RTL and on the synthesized netlist, mutants 22/22, 11 DSPs, WNS +2.9 ns at 100 MHz; the library, local, not committed). Next: step C's plan, for the user's review.**
+**State: DECIDED 2026-11-22 (Q1–Q8, §8, §10). Step A done (§9). Step B built and verified in simulation the same day (§10.1: bit-exact in RTL and on the synthesized netlist, mutants 22/22, 11 DSPs, WNS +2.9 ns at 100 MHz; committed in the library f11fe2f and here; pushed 2026-12-14). Step C planned in §11 and decided (Q-C1 … Q-C3 as recommended). Its code was started 2026-11-22 and is committed as work in progress on branch `dynamics-step-c` (2026-12-14): not yet simulated or tested, no Python tests yet.**
 
 **Context:**
 - The roadmap's Phase 7 lists "EQ, dynamics, delay". The EQ is done (complete but untested, `eq_proposal_2026-11-17.md` §7.9).
@@ -307,3 +307,53 @@ A library block from the template, generic: S slots, no knowledge of FPGAmixer, 
   The netlist run passes bit-exact, so the trims are sound.
 
 **Not done in step B:** nothing is committed (the library first, then FPGAmixer's submodule pointer, as for the EQ). Step C is next: the router's KEY table and key stream, the third pool in FPGAmixer, the meter window, the server, a Vivado check, and the image. Its plan comes first, for your review.
+
+## 11. Step C plan: dynamics in FPGAmixer and the server (2026-11-22, for the user's review)
+
+Steps A and B are committed (library `f11fe2f`, FPGAmixer `library-foundation`; nothing pushed). Step C wires the block into the mixer. As for the EQ: simulation first, then a Vivado check, then the image. The bench goes into the batch test (Q7).
+
+### 11.1 The FPGA side
+
+| Piece | Where | What |
+|---|---|---|
+| **the router's keys** | `insert_router.sv`, `_pkg`, `_regs_axil` | A parameter `KEYED` (one bit per pool) gives a keyed pool a **KEY table** (one entry per slot, after SOURCE in the same bank, so the same COMMIT) and a **key reader** that runs in step with that pool's input reader. Its output is `pool_key`, beat for beat beside `pool_in`. A KEY entry has SOURCE's format; **none = the slot's own input** (the reader repeats `pool_in`). Pools without a key don't change. CONFIG states `KEYED`, so the server learns it from the hardware. |
+| **the third pool** | `fpgamixer_top.sv` | `lib_dynamics` at 32 slots, `NP` = 3, `KEYED` = 3'b100, behind `lib_dynamics_regs_axil` and one `coef_smooth` (K = 8, `NOSMOOTH_LANES`). `POOL_LAT` stays the EQ's (154 > 98). |
+| **the meters** | `fpgamixer_top.sv` | The block's `mtr_*` stream into an existing `pcm_peak` (N = 32) behind an existing `peak_regs_axil`, **unchanged**. Its "largest since the last SNAP" is exactly a gain-reduction meter's period maximum, so no new RTL. |
+| **the windows** | block design, address map | `M_AXI_DYNPOOL` 4 KB at **0x8001_4000** and `M_AXI_DYNMTR` 4 KB at **0x8001_5000** on `ctrl_smc2`. |
+| **the SDT** | `build/sdt` | `sdtgen` first, since Device Guard has been loosened for `xsim`; if it is still blocked, derived by hand from `tc1`'s, the method of `eq_proposal` §7.5. |
+
+**Key ages (the server computes them; the router only reads what it's told):**
+- A dynamics slot at position j of a chain of n reads its main sample at age K − n + j.
+- **Within a zone**, the KEY entry uses that same age: sample-exact.
+- **Keyed from an earlier zone** (a bus keyed by an input, an output keyed by a bus): the ideal age is K + 1 frames older than the history holds, so it is clamped to K. The key is then up to 8 samples (0.17 ms) **early**, a touch of free lookahead.
+- **Keyed from a later zone** (an input keyed by a bus): the clamp is at 0, so the key is up to 9 samples **late**. For detection that is harmless at these lengths.
+
+### 11.2 The server
+
+- **`tools/mixer_dyn.py`:** `design()` and `quantize()`, a copy of the library model's, with a test that compares them through the submodule (as `mixer_eq.py`). The 12 module specs of §5, the two entries' words and their register indices. And the **plans**:
+  - **a removal or `dyn_on` 0:** fade to identity with the release forced to **20 ms** (Q8), then wait;
+  - **a mode change:** identity (still in the old mode, fast release), wait, switch the mode at identity (a gate at range 0 dB is identity too), then fade in the new settings.
+- **`DynPoolDriver`:** writes the window. Its waits run on a scheduler like the EQ's (Q-C1).
+- **`mixer_inserts`:**
+  - **KEY entries.** `tables()` takes each dynamics slot's key (`dyn_key`) and writes the KEY table with the ages above. A change of `dyn_key` is a router COMMIT, and needs no dip.
+  - **Link groups.** Dynamics slots at the same chain position on the members of one virtual group share a link id (1 … 31, allocated by the server; 32 slots can make at most 16 groups). The id goes into each slot's control word.
+  - **The wait before a slot leaves a chain becomes per type:** 80 ms for gain and EQ (the smoother), **300 ms for dynamics** (the smoother plus a 20 ms release, exact after about 260 ms, §9).
+- **`dyn_key`:** an enum with `optionLabels` "Self", "Input 1" … "Input N", "Bus 1" … "Bus N". The counts follow `system/inputCount` and `system/busCount` and announce themselves with `config/changed`, like `source`. It is never linked.
+- **Meters:** the zone `dyn`, mask bit 3, one value per **slot** (Q-C2): the reduction in 0.01 dB (Q-C3), from the peak window's raw words (log2 units, 16 fraction bits). The simulator (`--meter-source synthetic`) gives it 0 dB.
+- **`mixer_hw`:** `POOLS` gains `("dyn", "dynpool")`, plus `DynPoolHW` and the meter window.
+
+### 11.3 Tests
+
+- **`tb_insert_router`:** a keyed probe pool (one that outputs its key) checks key ages within a zone and across zones, a key change landing in the same frame as its chain, and none = the slot's own input. Mutants: the key reader a frame off, a KEY entry read from SOURCE, none not repeating the input.
+- **`tb_top_windows`:** the two new windows (ID, CONFIG), a dynamics insert through them, and the meter window reading back a reduction.
+- **The whole regression,** FPGAmixer's and the library's.
+- **Python:** `test_mixer_dyn` (the copy vs the library model, the words, identity, both plans), `test_mixer_inserts` (KEY entries and ages, link ids, the per-type wait), `test_osc_mixer_server` (the zone in the config, sets, `dyn_key`'s labels following the counts), `test_mixer_meters` (the `dyn` zone and its scale). Then mutants (`mutate_py`).
+- **A Vivado check** (`dy1chk`), then the image `dy1-dynamics-…`, checked inside like `tc1`'s. Then the controller spec and the OSC standard amended: the modules, `dyn_key`, the meter zone.
+
+### 11.4 Questions for the user
+
+- **Q-C1, the waits' scheduler:** factor the EQ driver's scheduler (its "go through flat, wait, go on" thread) into one small shared piece that both drivers use (recommended: one scheduler, not two copies; the EQ's tests must pass unchanged). The alternative is a second copy inside `DynPoolDriver`, which leaves the EQ's code untouched.
+- **Q-C2, the meter zone's index:** by **slot**, 32 values (recommended). The app already knows each channel's slots from `inserts`, and a channel with two dynamics inserts gets both meters. The alternative is by channel (60 values), where the server picks one dynamics insert per channel.
+- **Q-C3, what the meter shows:** the **reduction** alone, without makeup (recommended, as consoles do). The alternative is the net gain (makeup − reduction).
+
+**Decided (the user, 2026-11-22): Q-C1 … Q-C3 as recommended.** One shared scheduler for the EQ's and the dynamics' waits (the EQ's tests unchanged); the meter zone `dyn` indexed by slot; the meter shows the reduction alone.

@@ -1,6 +1,6 @@
 # Proposal: the parametric EQ, the second insert type (2026-11-17)
 
-**State: COMPLETE, UNTESTED (the user, 2026-11-18).** Steps A, B and C are built and the image is `eq2`. The user has listened to it and reports that it sounds right and behaves well, with no noticeable errors. The formal bench (§7.6) has not been run: it is deferred to a batch test later (§7.9).
+**State: COMPLETE, UNTESTED (the user, 2026-11-18).** Steps A, B and C are built and the image is `eq2`. The user has listened to it and reports that it sounds right and behaves well, with no noticeable errors. The formal bench (§7.6) has not been run: it is deferred to a batch test later (§7.9). **2026-12-14:** the user reports the EQ working end to end from the StudioRunner controller app (still not formally benched).
 
 **Supersedes** the fixed-stage plan in `library_foundation_proposal_2026-10-10.md` §13: the EQ is now a **pool** behind the insert router (`insert_architecture_proposal_2026-10-31.md`), not a core stage.
 
