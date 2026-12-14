@@ -22,9 +22,14 @@
 //   pool_out : the pool's output stream (the stream contract, channel =
 //              slot), kept in a double buffer by frame for the next run's
 //              readers.
+//   pool_key : (a pool whose KEYED bit is set) the key stream, beside pool_in
+//              beat for beat: what slot s's KEY entry names, read the same way
+//              as SOURCE, or (entry 0) the slot's own input. An unkeyed pool's
+//              pool_key is its pool_in data.
 // insert_router_pkg has the timing in frames, the entry format and the table
-// layout. Tables: one read port per reader (zones 0..2, pools 3..3+NP-1), all
-// on ONE bank (coef_bank_ram PORTS = 3 + NP, insert_router_regs_axil), with
+// layout. Tables: one read port per reader (zones 0..2, pools 3..3+NP-1, then
+// one per keyed pool), all on ONE bank (coef_bank_ram PORTS = 3 + NP + NK,
+// insert_router_regs_axil), with
 // the swap on the strobe (tab_swap): a read in the strobe cycle still sees
 // the old tables, every later one the new, so an edit lands whole in one
 // frame. Reset tables (all 0): every channel dry, every slot silent.
@@ -57,6 +62,7 @@ module insert_router
     parameter int K   = 8,            // the most inserts on one channel
     parameter int S   = 32,           // slots per pool
     parameter int NP  = 1,            // pools
+    parameter logic [15:0] KEYED = '0,  // pools with a KEY table and a key stream (insert_router_pkg)
     parameter int POOL_LAT = 3,       // the pools' longest output-after-input latency
     // the zones' send last beats, cycles after the strobe (mixer_core_pkg)
     parameter int SEND_LAST_I = 0,
@@ -66,8 +72,9 @@ module insert_router
     localparam int CWB = (N_B > 1) ? $clog2(N_B) : 1,
     localparam int CWO = (N_O > 1) ? $clog2(N_O) : 1,
     localparam int SLW = (S > 1) ? $clog2(S) : 1,
-    localparam int NR  = 3 + NP,                         // table readers
-    localparam int N_TAB = N_I + N_B + N_O + NP * S,
+    localparam int NK  = nkeyed(KEYED, NP),              // keyed pools
+    localparam int NR  = 3 + NP + NK,                    // table readers
+    localparam int N_TAB = N_I + N_B + N_O + NP * S + NK * S,
     localparam int TAW = (N_TAB > 1) ? $clog2(N_TAB) : 1
 ) (
     input  logic                 mclk,
@@ -101,8 +108,10 @@ module insert_router
     input  logic [NP-1:0]        pool_out_valid,
     input  logic [NP*SLW-1:0]    pool_out_ch,
     input  logic [NP*SW-1:0]     pool_out_data,
+    output logic [NP*SW-1:0]     pool_key_data,    // beside pool_in, beat for beat (its input if unkeyed)
 
-    // ----- table read ports (reader r: 0 inputs, 1 buses, 2 outputs, 3+p pool p) -----
+    // ----- table read ports (reader r: 0 inputs, 1 buses, 2 outputs, 3+p pool p,
+    //       3+NP+kidx(KEYED, p) keyed pool p's KEY table) -----
     output logic                 tab_swap,         // = frame_i: wire to the bank's frame_i
     output logic [NR*TAW-1:0]    tab_addr,
     input  logic [NR*EW-1:0]     tab_data,
@@ -119,6 +128,7 @@ module insert_router
     localparam int RET_BASE_B = N_I;
     localparam int RET_BASE_O = N_I + N_B;
     localparam int SRC_BASE   = N_I + N_B + N_O;
+    localparam int KEY_BASE   = SRC_BASE + NP * S;
 
     generate
         if (!router_fits(SEND_LAST_I, SEND_LAST_B, SEND_LAST_O, S, POOL_LAT, K))
@@ -126,6 +136,10 @@ module insert_router
                    SEND_LAST_I, SEND_LAST_B, SEND_LAST_O, S, POOL_LAT, K);
         if (NP < 1 || NP > 16)
             $error("insert_router: NP = %0d must be 1 .. 16 (the entry's sel field)", NP);
+        if (NP < 16 && (KEYED >> NP) != '0)
+            $error("insert_router: KEYED names a pool past NP = %0d", NP);
+        if (NP > 8 && NK > 0)
+            $error("insert_router: keyed pools need NP <= 8 (CONFIG's KEYED byte)");
         if (NMAX > 256)
             $error("insert_router: zones of %0d channels don't fit the entry's idx field", NMAX);
     endgenerate
@@ -297,7 +311,7 @@ module insert_router
             logic           r1_p;
             logic [1:0]     r2_k;            // 0 silence, 1 zone, 2 slot
             logic [3:0]     r2_sel;
-            logic [SW-1:0]  o_d;
+            logic [SW-1:0]  o_d, od_n;
             logic [EW-1:0]  ent;
             logic [1:0]     kind;
             logic [3:0]     sel, age;
@@ -347,13 +361,55 @@ module insert_router
                 r2_k   <= ok_zone ? 2'd1 : ok_slot ? 2'd2 : 2'd0;
                 r2_sel <= sel;
                 o_s    <= r2_s;
-                o_d    <= (r2_k == 2'd1) ? hq[R][r2_sel] :
-                          (r2_k == 2'd2) ? pq[R][r2_sel] : '0;
+                o_d    <= od_n;
             end
+            // the input beat's sample, chosen (the key's "self" too)
+            assign od_n = (r2_k == 2'd1) ? hq[R][r2_sel] :
+                          (r2_k == 2'd2) ? pq[R][r2_sel] : '0;
 
             assign pool_in_valid[gp]             = o_v;
             assign pool_in_ch[gp*SLW +: SLW]     = o_s;
             assign pool_in_data[gp*SW +: SW]     = o_d;
+
+            // ----- the key reader (a keyed pool): in step with the input
+            // reader above, the same slot in the same cycles, its own table
+            // (KEY) and its own copies of the buffers (reader RK) -----
+            if (KEYED[gp]) begin : g_key
+                localparam int RK = 3 + NP + kidx(KEYED, gp);
+                logic [EW-1:0]  kent;
+                logic [1:0]     kkind, k2_k;
+                logic [3:0]     ksel, kage, k2_sel;
+                logic [7:0]     kidx_f;
+                logic           kok_zone, kok_slot;
+                logic [SW-1:0]  ko_d;
+
+                assign tab_addr[RK*TAW +: TAW] = TAW'(KEY_BASE + kidx(KEYED, gp) * S + int'(cnt));
+
+                assign kent   = tab_data[RK*EW +: EW];
+                assign kkind  = kent[17:16];
+                assign ksel   = kent[15:12];
+                assign kage   = kent[11:8];
+                assign kidx_f = kent[7:0];
+                assign kok_zone = (kkind == KIND_ZONE) && (int'(ksel) < 3) && (int'(kage) <= K)
+                               && (int'(kidx_f) < zone_n(int'(ksel)));
+                assign kok_slot = (kkind == KIND_SLOT) && (int'(ksel) < NP) && (int'(kidx_f) < S);
+
+                always_comb begin
+                    for (int z = 0; z < 3; z++) rd_ha[RK][z] = {hsub(r1_h, 1 + int'(kage)), CWM'(kidx_f)};
+                    for (int p = 0; p < NP; p++) rd_pa[RK][p] = {~r1_p, SLW'(kidx_f)};
+                end
+
+                always_ff @(posedge mclk) begin
+                    k2_k   <= kok_zone ? 2'd1 : kok_slot ? 2'd2 : 2'd0;
+                    k2_sel <= ksel;
+                    // kind 0 (and anything out of range): the slot's own input
+                    ko_d   <= (k2_k == 2'd1) ? hq[RK][k2_sel] :
+                              (k2_k == 2'd2) ? pq[RK][k2_sel] : od_n;
+                end
+                assign pool_key_data[gp*SW +: SW] = ko_d;
+            end else begin : g_nokey
+                assign pool_key_data[gp*SW +: SW] = o_d;
+            end
         end
     endgenerate
 

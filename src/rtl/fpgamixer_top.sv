@@ -239,17 +239,26 @@ module fpgamixer_top #(
     // The core's three insert ports close on the insert router, which feeds
     // the processor pools: pool 0 a gain pool (the library's template block
     // at 32 slots), pool 1 the parametric EQ (lib_svf_eq: 32 slots x 8
-    // bands; docs/eq_proposal_2026-11-17.md). K = 8 inserts per channel at
-    // most (the user, Q1): every channel at every insert point is 9 frames
+    // bands; docs/eq_proposal_2026-11-17.md), pool 2 dynamics (lib_dynamics:
+    // compressor / expander / gate per slot, keyed through the router's KEY
+    // table; docs/dynamics_proposal_2026-11-22.md). K = 8 inserts per channel
+    // at most (the user, Q1): every channel at every insert point is 9 frames
     // late, inserted or not. The pool order is mixer_hw.POOLS'.
     localparam int INS_K  = 8;
     localparam int SLOTS  = 32;                   // per pool (the user: "32 channels worth")
-    localparam int NPOOL  = 2;
+    localparam int NPOOL  = 3;
+    localparam logic [15:0] KEYED_POOLS = 16'b100;   // the dynamics has a key
+    localparam int NKEY   = insert_router_pkg::nkeyed(KEYED_POOLS, NPOOL);
+    localparam int NTR    = 3 + NPOOL + NKEY;     // the router's table readers
     localparam int SLW    = $clog2(SLOTS);
-    localparam int N_TAB  = 3 * N + NPOOL * SLOTS;
+    localparam int N_TAB  = 3 * N + NPOOL * SLOTS + NKEY * SLOTS;
     localparam int TAW    = $clog2(N_TAB);
     localparam int POOL_GAIN = 0;                 // pool index of the gain pool
-    localparam int POOL_EQ   = 1;                 // ... and of the EQ
+    localparam int POOL_EQ   = 1;                 // ... of the EQ
+    localparam int POOL_DYN  = 2;                 // ... and of the dynamics
+    localparam int DY_NL     = lib_dynamics_pkg::NL;
+    localparam int DY_CW     = lib_dynamics_pkg::CW;
+    localparam int DY_CAW    = SLW + 1;           // two entries per slot
     localparam int EQ_B      = 8;                 // bands (the user, 2026-11-09)
     localparam int EQ_CW     = lib_svf_eq_pkg::CW;
     localparam int EQ_NC     = lib_svf_eq_pkg::NC;
@@ -264,10 +273,18 @@ module fpgamixer_top #(
     logic [SW-1:0]        ins_in_sd,  ins_in_rd,  ins_bus_sd, ins_bus_rd, ins_out_sd, ins_out_rd;
     logic [NPOOL-1:0]       pool_in_v, pool_out_v;
     logic [NPOOL*SLW-1:0]   pool_in_c, pool_out_c;
-    logic [NPOOL*SW-1:0]    pool_in_d, pool_out_d;
+    logic [NPOOL*SW-1:0]    pool_in_d, pool_out_d, pool_key_d;
     logic                   tab_swap;
-    logic [(3+NPOOL)*TAW-1:0]                tab_addr;
-    logic [(3+NPOOL)*insert_router_pkg::EW-1:0] tab_data;
+    logic [NTR*TAW-1:0]                tab_addr;
+    logic [NTR*insert_router_pkg::EW-1:0] tab_data;
+    // the dynamics' coefficient port: bank (dy_bk_*) -> coef_smooth (its
+    // NOSMOOTH lanes) -> block; its meters (the reduction per slot)
+    logic [DY_CAW-1:0]       dy_addr, dy_bk_addr;
+    logic [DY_NL*DY_CW-1:0]  dy_data, dy_bk_data;
+    logic                    dy_rd, dy_swap, dy_err;
+    logic                    dy_mtr_v;
+    logic [SLW-1:0]          dy_mtr_c;
+    logic [SW-1:0]           dy_mtr_d;
     // the gain pool's coefficient port: bank (gp_bk_*) -> coef_smooth -> block
     logic [SLW-1:0] gp_addr, gp_bk_addr;
     logic [GW-1:0]  gp_data, gp_bk_data;
@@ -423,6 +440,22 @@ module fpgamixer_top #(
     logic        tcd_awvalid, tcd_awready, tcd_wvalid, tcd_wready;
     logic        tcd_bvalid, tcd_bready, tcd_arvalid, tcd_arready;
     logic        tcd_rvalid, tcd_rready;
+    // the dynamics (2026-11-22): M_AXI_DYNPOOL 0x8001_4000, 4 KB, dyp_*; its
+    // gain-reduction meters M_AXI_DYNMTR 0x8001_5000, 4 KB, dym_*
+    logic [31:0] dyp_awaddr, dyp_araddr, dyp_wdata, dyp_rdata;
+    logic [2:0]  dyp_awprot, dyp_arprot;
+    logic [3:0]  dyp_wstrb;
+    logic [1:0]  dyp_bresp, dyp_rresp;
+    logic        dyp_awvalid, dyp_awready, dyp_wvalid, dyp_wready;
+    logic        dyp_bvalid, dyp_bready, dyp_arvalid, dyp_arready;
+    logic        dyp_rvalid, dyp_rready;
+    logic [31:0] dym_awaddr, dym_araddr, dym_wdata, dym_rdata;
+    logic [2:0]  dym_awprot, dym_arprot;
+    logic [3:0]  dym_wstrb;
+    logic [1:0]  dym_bresp, dym_rresp;
+    logic        dym_awvalid, dym_awready, dym_wvalid, dym_wready;
+    logic        dym_bvalid, dym_bready, dym_arvalid, dym_arready;
+    logic        dym_rvalid, dym_rready;
 
 `ifdef INCLUDE_LINK
     // Link: formatter streams (pl_clk0) and the status window's AXI4-Lite port
@@ -868,6 +901,44 @@ module fpgamixer_top #(
         .M_AXI_TIMECODE_rresp   (tcd_rresp),
         .M_AXI_TIMECODE_rvalid  (tcd_rvalid),
         .M_AXI_TIMECODE_rready  (tcd_rready),
+        .M_AXI_DYNPOOL_awaddr   (dyp_awaddr),
+        .M_AXI_DYNPOOL_awprot   (dyp_awprot),
+        .M_AXI_DYNPOOL_awvalid  (dyp_awvalid),
+        .M_AXI_DYNPOOL_awready  (dyp_awready),
+        .M_AXI_DYNPOOL_wdata    (dyp_wdata),
+        .M_AXI_DYNPOOL_wstrb    (dyp_wstrb),
+        .M_AXI_DYNPOOL_wvalid   (dyp_wvalid),
+        .M_AXI_DYNPOOL_wready   (dyp_wready),
+        .M_AXI_DYNPOOL_bresp    (dyp_bresp),
+        .M_AXI_DYNPOOL_bvalid   (dyp_bvalid),
+        .M_AXI_DYNPOOL_bready   (dyp_bready),
+        .M_AXI_DYNPOOL_araddr   (dyp_araddr),
+        .M_AXI_DYNPOOL_arprot   (dyp_arprot),
+        .M_AXI_DYNPOOL_arvalid  (dyp_arvalid),
+        .M_AXI_DYNPOOL_arready  (dyp_arready),
+        .M_AXI_DYNPOOL_rdata    (dyp_rdata),
+        .M_AXI_DYNPOOL_rresp    (dyp_rresp),
+        .M_AXI_DYNPOOL_rvalid   (dyp_rvalid),
+        .M_AXI_DYNPOOL_rready   (dyp_rready),
+        .M_AXI_DYNMTR_awaddr    (dym_awaddr),
+        .M_AXI_DYNMTR_awprot    (dym_awprot),
+        .M_AXI_DYNMTR_awvalid   (dym_awvalid),
+        .M_AXI_DYNMTR_awready   (dym_awready),
+        .M_AXI_DYNMTR_wdata     (dym_wdata),
+        .M_AXI_DYNMTR_wstrb     (dym_wstrb),
+        .M_AXI_DYNMTR_wvalid    (dym_wvalid),
+        .M_AXI_DYNMTR_wready    (dym_wready),
+        .M_AXI_DYNMTR_bresp     (dym_bresp),
+        .M_AXI_DYNMTR_bvalid    (dym_bvalid),
+        .M_AXI_DYNMTR_bready    (dym_bready),
+        .M_AXI_DYNMTR_araddr    (dym_araddr),
+        .M_AXI_DYNMTR_arprot    (dym_arprot),
+        .M_AXI_DYNMTR_arvalid   (dym_arvalid),
+        .M_AXI_DYNMTR_arready   (dym_arready),
+        .M_AXI_DYNMTR_rdata     (dym_rdata),
+        .M_AXI_DYNMTR_rresp     (dym_rresp),
+        .M_AXI_DYNMTR_rvalid    (dym_rvalid),
+        .M_AXI_DYNMTR_rready    (dym_rready),
         .ctrl_aclk            (ctrl_aclk),
         .ctrl_aresetn         (ctrl_aresetn),
         .M_AXI_CTRL_awaddr    (ctrl_awaddr),
@@ -1081,7 +1152,7 @@ module fpgamixer_top #(
     // LF8: the insert router's tables (one window, one COMMIT; reset: every
     // channel dry, every slot silent) ...
     insert_router_regs_axil #(.N_I (N), .N_B (N_BUS), .N_O (N), .K (INS_K), .S (SLOTS),
-                              .NP (NPOOL), .ADDR_WIDTH (12))
+                              .NP (NPOOL), .KEYED (KEYED_POOLS), .ADDR_WIDTH (12))
     u_insert_regs (
         .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
         .s_axi_awaddr  (irt_awaddr[11:0]), .s_axi_awvalid (irt_awvalid),
@@ -1134,6 +1205,45 @@ module fpgamixer_top #(
         .s_axi_rvalid  (eqp_rvalid), .s_axi_rready (eqp_rready),
         .mclk (mclk), .frame_i (eq_swap),
         .coef_addr (eq_addr), .coef_data (eq_bk_data)
+    );
+
+    // ... and the dynamics' 704 words (two entries a slot; reset: all zero,
+    // every slot the identity), one read port ...
+    lib_dynamics_regs_axil #(.S (SLOTS), .ADDR_WIDTH (12))
+    u_dynpool_regs (
+        .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
+        .s_axi_awaddr  (dyp_awaddr[11:0]), .s_axi_awvalid (dyp_awvalid),
+        .s_axi_awready (dyp_awready),
+        .s_axi_wdata   (dyp_wdata),  .s_axi_wstrb  (dyp_wstrb),
+        .s_axi_wvalid  (dyp_wvalid), .s_axi_wready (dyp_wready),
+        .s_axi_bresp   (dyp_bresp),  .s_axi_bvalid (dyp_bvalid),
+        .s_axi_bready  (dyp_bready),
+        .s_axi_araddr  (dyp_araddr[11:0]), .s_axi_arvalid (dyp_arvalid),
+        .s_axi_arready (dyp_arready),
+        .s_axi_rdata   (dyp_rdata),  .s_axi_rresp  (dyp_rresp),
+        .s_axi_rvalid  (dyp_rvalid), .s_axi_rready (dyp_rready),
+        .mclk (mclk), .frame_i (dy_swap),
+        .coef_addr (dy_bk_addr), .coef_data (dy_bk_data)
+    );
+
+    // ... and its gain-reduction meters: the block's meter stream (each
+    // slot's reduction, log2 units, 16 fraction bits, >= 0) into a peak
+    // meter as it is, whose largest-since-SNAP is the deepest reduction of
+    // the meter's period. TAP 3 in CONFIG: "dynamics reduction".
+    peak_regs_axil #(.N (SLOTS), .TAP (3), .SW (SW), .ADDR_WIDTH (12)) u_dynmtr_regs (
+        .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
+        .s_axi_awaddr  (dym_awaddr[11:0]), .s_axi_awvalid (dym_awvalid),
+        .s_axi_awready (dym_awready),
+        .s_axi_wdata   (dym_wdata),  .s_axi_wstrb  (dym_wstrb),
+        .s_axi_wvalid  (dym_wvalid), .s_axi_wready (dym_wready),
+        .s_axi_bresp   (dym_bresp),  .s_axi_bvalid (dym_bvalid),
+        .s_axi_bready  (dym_bready),
+        .s_axi_araddr  (dym_araddr[11:0]), .s_axi_arvalid (dym_arvalid),
+        .s_axi_arready (dym_arready),
+        .s_axi_rdata   (dym_rdata),  .s_axi_rresp  (dym_rresp),
+        .s_axi_rvalid  (dym_rvalid), .s_axi_rready (dym_rready),
+        .mclk (mclk), .frame_i (dy_mtr_v && dy_mtr_c == SLW'(SLOTS - 1)),
+        .s_valid (dy_mtr_v), .s_ch (dy_mtr_c), .s_data (dy_mtr_d)
     );
 
     // ----- the timecode display (2026-11-18): reads io_in, drives no audio -----
@@ -1425,6 +1535,8 @@ module fpgamixer_top #(
             .rd_addr (eq_addr[l*EQ_CAW +: EQ_CAW]), .rd_data (eq_bk_data[l*EQ_NC*EQ_CW +: EQ_NC*EQ_CW])
         );
     end
+    // ... and the dynamics at identity (all-zero words)
+    assign dy_bk_data = '0;
     assign link_rx  = '0;
     assign link2_rx = '0;
     assign link3_rx = '0;
@@ -1452,7 +1564,7 @@ module fpgamixer_top #(
     // ----- inserts (LF8): the router, off the core's insert ports, and its pools -----
     insert_router #(
         .N_I (N), .N_B (N_BUS), .N_O (N), .SW (SW), .K (INS_K), .S (SLOTS), .NP (NPOOL),
-        .POOL_LAT (POOL_LAT),
+        .KEYED (KEYED_POOLS), .POOL_LAT (POOL_LAT),
         .SEND_LAST_I (mixer_core_pkg::ins_in_send_last(N)),
         .SEND_LAST_B (mixer_core_pkg::ins_bus_send_last(N, N_BUS, L1)),
         .SEND_LAST_O (mixer_core_pkg::ins_out_send_last(N, N_BUS, N, L1, L2))
@@ -1466,6 +1578,7 @@ module fpgamixer_top #(
         .out_ret_valid  (ins_out_rv), .out_ret_ch  (ins_out_rc), .out_ret_data  (ins_out_rd),
         .pool_in_valid  (pool_in_v),  .pool_in_ch  (pool_in_c),  .pool_in_data  (pool_in_d),
         .pool_out_valid (pool_out_v), .pool_out_ch (pool_out_c), .pool_out_data (pool_out_d),
+        .pool_key_data  (pool_key_d),
         .tab_swap (tab_swap), .tab_addr (tab_addr), .tab_data (tab_data),
         .err_o ()
     );
@@ -1501,6 +1614,25 @@ module fpgamixer_top #(
             .rd_data (eq_data[l*EQ_NC*EQ_CW +: EQ_NC*EQ_CW]),
             .bk_addr (eq_addr[l*EQ_CAW +: EQ_CAW]), .bk_data (eq_bk_data[l*EQ_NC*EQ_CW +: EQ_NC*EQ_CW]));
     end
+
+    // pool 2: dynamics (lib_dynamics; docs/dynamics_proposal_2026-11-22.md),
+    // keyed: its key stream comes from the router's KEY table. Its words are
+    // smoothed except the lanes that must jump (NOSMOOTH_LANES: the control
+    // word, the alphas, the hold, the key filter's).
+    lib_dynamics #(.S (SLOTS)) u_pool_dyn (
+        .mclk (mclk), .rst_n (rst_n),
+        .in_valid (pool_in_v[POOL_DYN]), .in_ch (pool_in_c[POOL_DYN*SLW +: SLW]),
+        .in_data (pool_in_d[POOL_DYN*SW +: SW]), .key_data (pool_key_d[POOL_DYN*SW +: SW]),
+        .coef_addr (dy_addr), .coef_rd (dy_rd), .coef_swap (dy_swap), .coef_data (dy_data),
+        .out_valid (pool_out_v[POOL_DYN]), .out_ch (pool_out_c[POOL_DYN*SLW +: SLW]),
+        .out_data (pool_out_d[POOL_DYN*SW +: SW]),
+        .mtr_valid (dy_mtr_v), .mtr_ch (dy_mtr_c), .mtr_data (dy_mtr_d),
+        .err_o (dy_err)
+    );
+    coef_smooth #(.W (DY_CW), .DEPTH (2 * SLOTS), .LANES (DY_NL), .K (SMOOTH_K),
+                  .NOSMOOTH (lib_dynamics_pkg::NOSMOOTH_LANES)) u_sm_dyn (
+        .mclk (mclk), .rd_addr (dy_addr), .rd_en (dy_rd), .rd_data (dy_data),
+        .bk_addr (dy_bk_addr), .bk_data (dy_bk_data));
 
     // ----- PCM core -----
     // mixer_core (Phase 12): input levels -> input matrix -> bus levels ->

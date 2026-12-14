@@ -34,8 +34,14 @@
 //      against the model pinned to the tables before the edit);
 //      mid-chain add: only that channel changes, in a few frames, then it is
 //      bit-exact again (the slip the server covers with a dip).
-// Two sizes: 5/4/3 channels, K 3, 6 slots; and the build's 20/20/20, K 8,
-// 32 slots.
+// Keys (2026-11-22, docs/dynamics_proposal_2026-11-22.md sec. 11): every
+// pool's key stream checked on every input beat against key(p, s, g): a
+// keyed pool's KEY entry read like SOURCE (zone history at an age, a slot's
+// previous run), entry 0 or out of range = the slot's own input; an unkeyed
+// pool's key = its input. The KEY entries change every round with the rest
+// of the tables (one COMMIT), and must be used (not all "self").
+// Two sizes: 5/4/3 channels, K 3, 6 slots, two pools, both keyed; and the
+// build's 20/20/20, K 8, 32 slots, three pools, the third keyed.
 // -----------------------------------------------------------------------------
 `timescale 1ns / 1ps
 
@@ -49,6 +55,7 @@ module router_harness
     parameter int K   = 3,
     parameter int S   = 6,
     parameter int NP  = 2,
+    parameter logic [15:0] KEYED = '0,
     parameter int ROUNDS = 4
 ) (
     input  logic aclk,
@@ -62,14 +69,16 @@ module router_harness
     localparam int CWB  = (N_B > 1) ? $clog2(N_B) : 1;
     localparam int CWO  = (N_O > 1) ? $clog2(N_O) : 1;
     localparam int SLW  = (S > 1) ? $clog2(S) : 1;
-    localparam int NR   = 3 + NP;
-    localparam int N_TAB = N_I + N_B + N_O + NP * S;
+    localparam int NK   = nkeyed(KEYED, NP);
+    localparam int NR   = 3 + NP + NK;
+    localparam int N_TAB = N_I + N_B + N_O + NP * S + NK * S;
     localparam int TAW  = (N_TAB > 1) ? $clog2(N_TAB) : 1;
     localparam int SL_I = N_I + 1;               // the zones' send windows
     localparam int B0   = 100, O0 = 180;
     localparam int SL_B = B0 + 3 * N_B;
     localparam int SL_O = O0 + 3 * N_O;
     localparam int SRC_BASE = N_I + N_B + N_O;
+    localparam int KEY_BASE = SRC_BASE + NP * S;
     localparam int G1 = 32'h10000;                // gain 1.0
 
     function automatic int zone_n(input int z);
@@ -89,7 +98,7 @@ module router_harness
     logic [SW-1:0]  ir_d, br_d, or_d;
     logic [NP-1:0]     pi_v;
     logic [NP*SLW-1:0] pi_c;
-    logic [NP*SW-1:0]  pi_d;
+    logic [NP*SW-1:0]  pi_d, pk_d;
     logic [NP-1:0]     po_v = '0;
     logic [NP*SLW-1:0] po_c = '0;
     logic [NP*SW-1:0]  po_d = '0;
@@ -98,7 +107,7 @@ module router_harness
     logic [NR*EW-1:0]  tab_data;
 
     insert_router #(.N_I (N_I), .N_B (N_B), .N_O (N_O), .SW (SW), .K (K), .S (S), .NP (NP),
-                    .POOL_LAT (LAT), .SEND_LAST_I (SL_I), .SEND_LAST_B (SL_B),
+                    .KEYED (KEYED), .POOL_LAT (LAT), .SEND_LAST_I (SL_I), .SEND_LAST_B (SL_B),
                     .SEND_LAST_O (SL_O)) dut (
         .mclk, .rst_n, .frame_i (frame),
         .in_send_valid (is_v), .in_send_ch (is_c), .in_send_data (is_d),
@@ -109,6 +118,7 @@ module router_harness
         .out_ret_valid (or_v), .out_ret_ch (or_c), .out_ret_data (or_d),
         .pool_in_valid (pi_v), .pool_in_ch (pi_c), .pool_in_data (pi_d),
         .pool_out_valid (po_v), .pool_out_ch (po_c), .pool_out_data (po_d),
+        .pool_key_data (pk_d),
         .tab_swap (tab_swap), .tab_addr (tab_addr), .tab_data (tab_data),
         .err_o (err_o));
 
@@ -126,6 +136,7 @@ module router_harness
         .mclk, .frame_i (tab_swap), .rd_addr (tab_addr), .rd_data (tab_data));
 
     int err = 0;
+    int keys_checked = 0, keys_differ = 0;   // keyed beats whose key wasn't the input: the KEY path ran
     task automatic fail(input string s);
         err++;
         if (err <= 15) $display("[%0t] %0d/%0d/%0d K%0d S%0d: %s", $time, N_I, N_B, N_O, K, S, s);
@@ -182,6 +193,21 @@ module router_harness
         if (kind == 2 && sel < NP && idx < S)
             return yval(sel, idx, g - 1, pin);
         return 0;
+    endfunction
+
+    // a keyed pool's key: its KEY entry, read like SOURCE; kind 0 or anything
+    // out of range = the slot's own input. An unkeyed pool's key = its input.
+    function automatic longint keyval(input int p, input int s, input longint g, input int pin);
+        ent_t e;
+        int kind, sel, age, idx;
+        if (!KEYED[p]) return srcval(p, s, g, pin);
+        e    = ver_tab[ver_at(g, pin)][KEY_BASE + kidx(KEYED, p)*S + s];
+        kind = e[17:16]; sel = e[15:12]; age = e[11:8]; idx = e[7:0];
+        if (kind == 1 && sel < 3 && age <= K && idx < zone_n(sel))
+            return xval(sel, idx, g - 1 - age);
+        if (kind == 2 && sel < NP && idx < S)
+            return yval(sel, idx, g - 1, pin);
+        return srcval(p, s, g, pin);
     endfunction
 
     function automatic longint retval(input int z, input int c, input longint f, input int pin);
@@ -280,6 +306,15 @@ module router_harness
                     want = srcval(p, s, fr, -1);
                     if (d != want)
                         fail($sformatf("pool %0d slot %0d run %0d: input %0d, want %0d", p, s, fr, d, want));
+                    begin
+                        longint kd, kw;
+                        kd = $signed(pk_d[p*SW +: SW]);
+                        kw = keyval(p, s, fr, -1);
+                        if (kd != kw)
+                            fail($sformatf("pool %0d slot %0d run %0d: key %0d, want %0d", p, s, fr, kd, kw));
+                        keys_checked++;
+                        if (KEYED[p] && kd != d) keys_differ++;
+                    end
                     pq[p].push_back('{s, sat((d * gain_now[p][s]) >>> 16), T + LAT});
                 end else if (o >= POOL_IN_FIRST && o < POOL_IN_FIRST + S && fr > 0 && T > 600)
                     fail($sformatf("pool %0d: no input beat at offset %0d", p, o));
@@ -417,6 +452,24 @@ module router_harness
         if (ids.size() > 0) tab[SRC_BASE + ids[0]] = ent_zone(2, zone_n(2) - 1, K);
         if (ids.size() > 1) tab[SRC_BASE + ids[1]] = {2'd3, 4'd0, 4'd0, 8'd1};
         if (ids.size() > 2) tab[SRC_BASE + ids[2]] = ent_zone(0, N_I, 0);
+        // KEY entries of the keyed pools: self, a zone channel at any age (the
+        // oldest included), a slot, the slot's own SOURCE (the key must then
+        // equal the input), and out of range (which reads as self)
+        for (int p = 0; p < NP; p++)
+            if (KEYED[p])
+                for (int s = 0; s < S; s++) begin
+                    int r, kz;
+                    r  = $urandom % 8;
+                    kz = $urandom % 3;
+                    tab[KEY_BASE + kidx(KEYED, p)*S + s] =
+                        (r <= 1) ? ENT_SELF :
+                        (r == 2) ? ent_zone(kz, $urandom % zone_n(kz), $urandom % (K + 1)) :
+                        (r == 3) ? ent_zone(kz, $urandom % zone_n(kz), K) :
+                        (r == 4) ? slot_ent($urandom % (NP*S)) :
+                        (r == 5) ? tab[SRC_BASE + p*S + s] :
+                        (r == 6) ? ent_zone(0, 0, K + 1) :                      // too old: self
+                                   {2'd3, 16'($urandom)};                       // no such kind: self
+                end
         for (int p = 0; p < NP; p++)
             for (int s = 0; s < S; s++) begin
                 int r;
@@ -534,6 +587,9 @@ module router_harness
         if (ld - fb > n + 2) fail("mid-chain add: the channel did not settle");
 
         wait_frames(3);
+        $display("  %0d/%0d/%0d K%0d, KEYED %b: %0d key beats checked, %0d of them not the input",
+                 N_I, N_B, N_O, K, KEYED[NP-1:0], keys_checked, keys_differ);
+        if (NK > 0 && keys_differ == 0) fail("no keyed beat used its KEY entry");
         errors = err;
         done = 1;
     end
@@ -547,15 +603,17 @@ module tb_insert_router;
 
     int e_a, e_b;
     bit d_a, d_b;
-    router_harness #(.N_I (5),  .N_B (4),  .N_O (3),  .K (3), .S (6),  .NP (2), .ROUNDS (5)) u_a (
+    // u_a: both pools keyed (kidx 0 and 1); u_b: the build's shape, three
+    // pools, the third keyed (the dynamics)
+    router_harness #(.N_I (5),  .N_B (4),  .N_O (3),  .K (3), .S (6),  .NP (2), .KEYED (16'b11),  .ROUNDS (5)) u_a (
         .aclk, .mclk, .errors (e_a), .done (d_a));
-    router_harness #(.N_I (20), .N_B (20), .N_O (20), .K (8), .S (32), .NP (2), .ROUNDS (4)) u_b (
+    router_harness #(.N_I (20), .N_B (20), .N_O (20), .K (8), .S (32), .NP (3), .KEYED (16'b100), .ROUNDS (4)) u_b (
         .aclk, .mclk, .errors (e_b), .done (d_b));
 
     initial begin
         wait (d_a && d_b);
-        $display("5/4/3, K 3, 6 slots x 2 pools    : %0d errors", e_a);
-        $display("20/20/20, K 8, 32 slots x 2 pools: %0d errors", e_b);
+        $display("5/4/3, K 3, 6 slots x 2 pools, both keyed     : %0d errors", e_a);
+        $display("20/20/20, K 8, 32 slots x 3 pools, pool 2 keyed: %0d errors", e_b);
         if (e_a + e_b == 0) $display("PASS: tb_insert_router");
         else                $display("FAIL: tb_insert_router - %0d errors", e_a + e_b);
         $finish;

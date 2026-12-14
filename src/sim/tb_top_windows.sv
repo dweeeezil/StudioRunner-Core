@@ -119,9 +119,14 @@ module tb_top_windows;
     localparam int INSERT = 10, GPOOL = 11;                               // LF8
     localparam int EQPOOL = 12;                                           // the EQ (2026-11-17)
     localparam int TIMECODE = 13;                                         // 2026-11-18
-    string name [14] = '{"input matrix", "bus matrix", "input levels", "bus levels", "output levels",
+    localparam int DYNPOOL = 14, DYNMTR = 15;                             // 2026-11-22
+    string name [16] = '{"input matrix", "bus matrix", "input levels", "bus levels", "output levels",
                          "input meter", "bus meter", "output meter", "input patch", "output patch",
-                         "insert router", "gain pool", "EQ", "timecode"};
+                         "insert router", "gain pool", "EQ", "timecode", "dynamics", "dynamics meter"};
+    // the dynamics window: register k = (2 * slot + entry) * 11 + lane (lib_dynamics_pkg)
+    function automatic logic [31:0] dyw(input int slot, input int entry, input int lane);
+        return 32'h100 + 4 * ((2 * slot + entry) * 11 + lane);
+    endfunction
 
     function automatic logic [31:0] mag(input logic [SW-1:0] x);       // as pcm_peak
         if (x == 24'h800000) return 32'h7F_FFFF;
@@ -189,8 +194,13 @@ module tb_top_windows;
         rd(INPATCH,  32'h004, r); check("input patch CONFIG",  r, 32'h1414_0005);
         rd(OUTPATCH, 32'h000, r); check("output patch ID",     r, 32'h5054_5001);
         rd(OUTPATCH, 32'h004, r); check("output patch CONFIG", r, 32'h1414_0105);
-        rd(INSERT, 32'h000, r); check("insert router ID",     r, 32'h4952_5001);
-        rd(INSERT, 32'h004, r); check("insert router CONFIG", r, 32'h0820_0209);  // K 8, S 32, NP 2, 9 frames
+        rd(INSERT, 32'h000, r); check("insert router ID",     r, 32'h4952_5002);
+        rd(INSERT, 32'h004, r); check("insert router CONFIG", r, 32'h0820_0304);  // K 8, S 32, NP 3, KEYED pool 2
+        rd(DYNPOOL, 32'h000, r); check("dynamics ID",         r, 32'h4459_5001);
+        rd(DYNPOOL, 32'h004, r); check("dynamics CONFIG",     r, 32'h200B_100C);  // 32 slots, 11 lanes, LF 16, SF 12
+        rd(DYNPOOL, dyw(31, 1, 6), r); check("dynamics: the last makeup 0 at reset", r, 32'h0);
+        rd(DYNMTR, 32'h000, r); check("dynamics meter ID",    r, 32'h504B_5001);
+        rd(DYNMTR, 32'h004, r); check("dynamics meter CONFIG", r, 32'h2003_1800); // 32 slots, TAP 3, 24 bits
         rd(EQPOOL, 32'h000, r); check("EQ ID",                r, 32'h4551_5001);
         rd(EQPOOL, 32'h004, r); check("EQ CONFIG",            r, 32'h2008_1812);  // 32 slots, 8 bands, AF 24, MF 18
         rd(EQPOOL, 32'h100 + 4 * (EQ_NCOEF - 3), r);                              // the last section's m0:
@@ -374,6 +384,54 @@ module tb_top_windows;
         check("timecode off hears nothing", 32'(u_dut.u_timecode_regs.sample), 32'h0);
         for (int k = 0; k < N; k++)
             check($sformatf("after timecode port%0d", k), 32'(u_dut.io_out[k*SW +: SW]), 32'(exp_out[k]));
+
+        $display("-- the dynamics (2026-11-22): identity, makeup, a compressor keyed by itself and by in 15, its meter");
+        // dynamics slot 0 on input channel 14: SOURCE pool 2 slot 0 is entry
+        // 60 + 64 = 124, its KEY entry 60 + 96 = 156 (0 = itself)
+        wr(INSERT, lv(124), 32'(ent_zone(ZONE_IN, 14, head_age(INS_K, 1))));
+        wr(INSERT, lv(14),  32'(ent_slot(2, 0)));
+        commit(INSERT);
+        settle();
+        @(negedge u_dut.mclk);
+        check("dynamics at identity on in 14: port 14 unchanged", 32'(u_dut.io_out[14*SW +: SW]), 32'(exp_out[14]));
+        // makeup +6.02 dB (one log2 unit) at 1:1: exactly x 2
+        wr(DYNPOOL, dyw(0, 1, 6), 32'd65536);
+        commit(DYNPOOL);
+        settle();
+        @(negedge u_dut.mclk);
+        check("dynamics makeup +6.02 dB: port 14 doubled", 32'(u_dut.io_out[14*SW +: SW]), 32'h1E_0000);
+        // inf:1 at -30 dBFS, hard knee, instant attack and release (alpha words
+        // 0), makeup 0: the words and the outputs from model/dynamics.py
+        // (quantize(design(Params(threshold_db=-30, ratio=100, knee_db=0,
+        // attack_ms=0, release_ms=0)))), steady state on in 14's DC 0x0F0000
+        wr(DYNPOOL, dyw(0, 1, 0), 32'(-326559));         // t
+        wr(DYNPOOL, dyw(0, 1, 1), 32'd4096);             // s = 1.0
+        wr(DYNPOOL, dyw(0, 1, 4), 32'd2096497);          // rho: no range
+        wr(DYNPOOL, dyw(0, 1, 5), 32'd32656);            // hyst
+        wr(DYNPOOL, dyw(0, 1, 6), 32'd0);                // makeup 0
+        commit(DYNPOOL);
+        settle();
+        @(negedge u_dut.mclk);
+        check("dynamics inf:1 at -30 dBFS keyed by itself: port 14", 32'(u_dut.io_out[14*SW +: SW]), 32'h04_0C37);
+        commit(DYNMTR); commit(DYNMTR);                  // the second window: steady frames only
+        rd(DYNMTR, lv(0), r); check("dynamics meter slot 0: the reduction", r, 32'd123849);
+        // the key: input channel 15 (DC 0x100000) at the head's age
+        wr(INSERT, lv(156), 32'(ent_zone(ZONE_IN, 15, head_age(INS_K, 1))));
+        commit(INSERT);
+        settle();
+        @(negedge u_dut.mclk);
+        check("dynamics keyed by in 15: port 14", 32'(u_dut.io_out[14*SW +: SW]), 32'h03_CB75);
+        check("dynamics keyed by in 15: port 15 itself unchanged", 32'(u_dut.io_out[15*SW +: SW]), 32'(exp_out[15]));
+        commit(DYNMTR); commit(DYNMTR);
+        rd(DYNMTR, lv(0), r); check("dynamics meter slot 0 keyed by in 15", r, 32'd129951);
+        rd(DYNMTR, lv(1), r); check("dynamics meter slot 1 (no insert): 0", r, 32'd0);
+        rd(INSERT, lv(156), r); check("KEY entry reads back", r, 32'(ent_zone(ZONE_IN, 15, INS_K - 1)));
+        // out again: in 14 dry
+        wr(INSERT, lv(14), 32'(ENT_DRY));
+        commit(INSERT);
+        settle();
+        @(negedge u_dut.mclk);
+        check("dynamics removed: port 14 back", 32'(u_dut.io_out[14*SW +: SW]), 32'(exp_out[14]));
 
         check("frame strobes at 256-cycle spacing", 32'(frame_errors), 0);
         if (strobes < 10) begin $display("  FAIL only %0d frame strobes", strobes); errors++; end
