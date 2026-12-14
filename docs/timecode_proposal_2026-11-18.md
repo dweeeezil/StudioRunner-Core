@@ -1,6 +1,6 @@
 # Proposal: LTC timecode display (2026-11-18)
 
-**State:** plan approved (§8, the user, 2026-11-18). **Step A done (§9); next: step B.** Nothing is on the board or wired into the top yet. The controller's spec is `timecode_controller_spec_2026-11-18.md`.
+**State: COMPLETE, UNTESTED (the user, 2026-11-22).** Steps A–C are built, the image is `tc1-timecode-20261119`, and the user reports that everything works on the board. The formal bench (§12.2) has not been run (§12.3). The app (step D) is the user's. The controller's spec is `timecode_controller_spec_2026-11-18.md`.
 
 **Goal:** the user picks an input port in the app, and the app shows the timecode arriving on that port. It is meant for an upcoming demo, so the plan favours low risk over features.
 
@@ -158,7 +158,7 @@ Each step ends with a check-in. The feature can be dropped after any of them, an
 3. Play the 30 fps test WAV from the Mac into a USB port. Pick that port in the app: the time runs and matches the file.
 4. Repeat with the 25 fps and 29.97 drop-frame files.
 5. Stop the file: the readout holds and dims. Play it again: it recovers.
-6. **Recommended before the demo:** one 5-minute T1 USB → USB null test on the new image. It is the direct proof that the rebuild left the audio path bit-exact. The rest of the checks stay in the batch test (`eq_proposal` §7.9).
+6. **Recommended before the demo:** one 5-minute T1 USB → USB null test on the new image, **with a flat EQ inserted in the path**. It is the direct proof that the rebuild left the audio path bit-exact, and it exercises the insert tables that synthesized differently (§10). The rest of the checks stay in the batch test (`eq_proposal` §7.9).
 
 ## 7. Risks
 
@@ -201,3 +201,141 @@ Each step ends with a check-in. The feature can be dropped after any of them, an
 - The first mutant run left one survivor: a damaged 1 could be read as a 0, and the tests had no such case. The decoder was right; the "damaged bit" segment now proves it.
 
 **Not checked yet:** real LTC from real equipment. The vectors come from our own encoder, written to the standard. The bench (§6) is the first test against another generator, if the WAV is replaced by one from a DAW.
+
+## 10. Step B results (2026-11-18)
+
+**Built:**
+- `src/rtl/timecode_regs_axil.sv`, the window, as in §2.2;
+- `fpgamixer_top.sv`: the port and one instance, reading `io_in`;
+- `create_project.tcl`: `M_AXI_TIMECODE` on `ctrl_smc2` at 0x8001_1000, 4 KB;
+- `src/sim/tb_timecode_regs.sv` (target `tcregs`), `scripts/mutants/timecode_regs.json`, and new checks in `tb_top_windows`.
+
+**Simulation:**
+
+| Check | Result |
+|---|---|
+| FPGAmixer regression | **20 / 20 PASS.** Nine stopped on Defender's "child exe not found" and passed on rerun |
+| `tcregs`: the right port, a clean switch between ports, whole frames across the clocks, off, values above the port count | **PASS** |
+| `topwin`: the window's ID and CONFIG, ports 0, 7 and 19 through the real port map, every output unchanged afterwards | **PASS** |
+| Mutants of the window | **13 / 13 killed** |
+
+**Vivado `tc1`, against the gate of §5:**
+
+| Item | `eq2` | `tc1` | Gate |
+|---|---|---|---|
+| WNS | 3.522 ns | **3.715 ns** | pass |
+| WHS | 0.010 ns | **0.010 ns** | pass |
+| Failing paths | 0 | **0** | pass |
+| Critical warnings | 0 | **0** | pass |
+| Methodology | PASS | **PASS** | pass |
+| DSPs | 42 | **42** | pass |
+| BRAM tiles | 33 | **33** | pass |
+| RAM report | | **96 of 99 RAMs identical; 3 differ** | **see below** |
+| LUTs | 30,290 | 30,904 (+614) | |
+| Registers | 40,857 | 41,656 (+799) | |
+
+**The RAM difference.** The gate asked for an unchanged report, so this is recorded rather than passed silently. The reference is a fresh synthesis of the committed `eq2` sources, compared RAM by RAM.
+- **What differs:** three of the insert router's table copies (`u_insert_regs/u_bank`, ports 0–2) are **256 × 18** in `tc1` and 256 × 14 in `eq2`.
+- **Why it is safe:** 18 bits is the width the RTL declares. `eq2`'s synthesis had trimmed the 4 bits that those RETURN readers never use (`eq_proposal` §7.7 notes this trim as correct). `tc1` keeps them.
+- **How it differs from the `eq1` fault:** that one stored *fewer* bits than the block needed. This stores all of them. The BRAM count doesn't change.
+- **The check that covers it:** the null test of §6 with an insert in its path, because these tables steer every insert.
+
+**Clock crossings:** all 155 new crossings are the two `coef_bank_handoff`s, and all 155 carry the scoped datapath-only limit. The report's CDC-1 count is 1,800 in both builds, so nothing new appears in that class.
+
+**The address map:** the XSA's `ps_sys.hwh` has `M_AXI_TIMECODE` at 0x8001_1000 .. 0x8001_1FFF. The bitstream's MD5 is `43983464c6112d7852b772bc725a7595`.
+
+**Not run:** the window block on its synthesized netlist (the decoder was, §9), and anything on the board.
+
+## 11. Step C results (2026-11-18)
+
+**Built:**
+- `tools/mixer_timecode.py`: the LTC digits, the frame arithmetic, the rate, the tracker, the sources and `TimecodeHub`;
+- `tools/mixer_hw.py`: `TimecodeHW`, the window at 0x8001_1000, and `mixer_hw.py timecode` for the bench;
+- `tools/osc_mixer_server.py`: `system/timecodeSource`, `timecode/subscribe`, the `"timecode"` capability, the source restored at boot, and `--timecode-source synthetic`;
+- the `fpgamixer-osc` recipe installs the new file.
+
+**How it stays out of the way:**
+- The decoder's thread polls only while a controller is subscribed, and doesn't read the window while the source is Off.
+- The time is never stored, and the stream never takes the TCP ordering lock. A test checks that only the source setting reaches the state file.
+- A bitstream without the window, or a window that doesn't match, leaves the mixer running without timecode.
+
+**Changed from the plan:** the server polls at 60 Hz, not 30, so a 30 fps source is seen frame by frame. When the same timecode stops and resumes, the display returns to running at once.
+
+**Checked:**
+
+| Check | Result |
+|---|---|
+| New tests | **66 pass** (47 unit tests of the module and window, the rest over real TCP and UDP) |
+| The whole Python suite on Windows | 514 tests: **no new failures.** The 7 errors are the `MediaClock` tests that need Linux's `os.O_SYNC`, and they failed before this work |
+| Decoding against the testbenches' independent encoder | **PASS** |
+| The controller spec's 11 frame-offset vectors | **PASS** |
+| Mutants of the server code | **47 / 47 killed** |
+
+The first mutant run left three survivors, all gaps in the tests and none in the code: two needed LTC's flag bits set beside the minute and hour digits, and one needed a new source to measure its own rate. Tests were added for each.
+
+**Not run:** the `/dev/mem` path of `TimecodeHW` (only the board has it; its register logic is tested on a fake window), the Linux-only tests in `test_mixer_hw`, and anything on the board.
+
+## 12. The image (2026-11-19 UTC)
+
+### 12.1 Built and checked
+
+**The SDT:** `build/sdt` is `eq2`'s (kept as `build/sdt.eq2`, on the VM `~/edf/sdt.eq2`) with only what one more window changes, the method of `eq_proposal` §7.5, because `sdtgen` was blocked by Device Guard:
+- the bitstream `fpgamixer_tc1.bit` from the XSA, MD5 `43983464…`;
+- `pl.dtsi`: `firmware-name` `fpgamixer_tc1.bit.bin`;
+- `pcw.dtsi`: the node `M_AXI_TIMECODE@80011000`, reg `0x1000`;
+- `system-top.dts`: the window's line in each of the four `ranges` lists.
+
+The XSA's six `psu_init` files are byte-identical to `eq2`'s, and its address map differs from `eq2`'s by that one window.
+
+**The image:** `build/sd/tc1-timecode-20261119.wic.xz`, 109,425,420 bytes, MD5 `8d1140124cac8901489171b521d96996`, the same on both ends, `xz -t` OK. Built on `edfvm` with the layer at `a1614d1`: 15,107 tasks, all succeeded, 7 min, the same warnings as `eq2`.
+
+**Checked inside the `.wic`:**
+- `boot.bin` in the boot partition carries `tc1`'s bitstream and not `eq2`'s;
+- `system.dtb` and `u-boot.dtb` both have `M_AXI_TIMECODE@80011000` and `firmware-name` `fpgamixer_tc1.bit.bin`;
+- the rootfs `VERSION` is `a1614d1`, and the 11 Python files of the server match the commit byte for byte, `mixer_timecode.py` included;
+- `p15e`'s fixes are present: the gadget's `REQ_NUMBER=8`, PAUSE off, the journal mount.
+
+### 12.2 The bench (the user; the board at `ssh amd-edf@10.0.0.2`)
+
+**Before flashing:** use a **second SD card**, and keep the `eq2` card untouched. A new card starts blank, with nothing patched, so save the mix first: store it from the app as a snapshot file, or note the patch.
+
+1. **Flash and boot** `tc1-timecode-20261119.wic.xz`. If the Ethernet LEDs go dark after a second, do a full power-off for about 10 s. Restore the mix.
+2. **The board check:**
+   ```bash
+   sudo python3 /usr/lib/fpgamixer/mixer_hw.py timecode
+   ```
+   It prints `timecode, 20 I/O ports` and `source 0 Off`.
+3. **The audio path, the check that matters most before the demo.** Set up the channel-20 path (`hardening_status_2026-10-10.md`), insert a flat `eq` on input 20, and run on the Mac:
+   ```bash
+   python3 loopback_null_test.py --device "Topology Control" --out 8 --in 8 --minutes 5
+   ```
+   PASS means `errors 0, slips 0, losses 0`.
+4. **Timecode, without the app.** Play `build/ltc_wav/ltc_30fps_01h.wav` from the Mac into USB 1 (Topology Control output 1, unpatched), then on the board select USB 1 (source 5):
+   ```bash
+   python3 -c "import sys,socket; sys.path.insert(0,'/usr/lib/fpgamixer'); from osc_codec import encode_message as e; socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(e('/mixer/set/system/timecodeSource',[5.0]),('127.0.0.1',8001))"
+   ```
+   ```bash
+   sudo python3 /usr/lib/fpgamixer/mixer_hw.py timecode
+   ```
+   It prints `signal yes`, `locked yes`, a last frame of 1600 samples, and a time that matches the file's position after 01:00:00:00.
+5. **The other rates:** `ltc_25fps_01h.wav` (1920 samples) and `ltc_2997df_01h.wav` (1601 or 1602 samples, a `;` before the frames).
+6. **LTC from your DAW or another generator:** the first test against an encoder other than ours.
+7. **With the app:** the picker, the readout, stop and start, and a controller reconnecting.
+
+**After the bench:** step 3's result decides whether `tc1` or `eq2` goes to the demo.
+
+### 12.3 Status: complete, untested (the user, 2026-11-22)
+
+The user: *"everything works. I have not run tests yet though."*
+
+**Verified:**
+- in simulation: the decoder bit-exact against an independent encoder, as RTL and as Vivado's netlist; the window; the whole-top test; mutants 25/25, 13/13 and 47/47;
+- the image's contents (§12.1);
+- on the board, informally: the user's use of `tc1`.
+
+**Not yet run (§12.2):**
+1. the board check (`mixer_hw.py timecode`);
+2. **the null test with a flat EQ in the path**, the check that the rebuild left the audio bit-exact and that the insert tables that synthesized differently (§10) are right;
+3. the test WAVs at each rate, and LTC from another generator.
+
+**Until they pass:** `p15e` stays the last formally tested baseline, as for the EQ (`eq_proposal` §7.9).
