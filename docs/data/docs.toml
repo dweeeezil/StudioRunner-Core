@@ -1,0 +1,389 @@
+# Every file under docs/ (except docs/data/), with its role and whether it is
+# current. role: reference | design | setup | status | plan | prompt | data | archive.
+# state: current (kept up to date) | historical (a record of its time; not
+# updated) | superseded (replaced; kept for history).
+# scripts/facts.py checks that this list and the folder match.
+
+[[doc]]
+path = "docs/FPGA Mixer OSC Standard.md"
+role = "reference"
+state = "current"
+about = "The OSC protocol: zones, values, config, meters, inserts, snapshots, timecode"
+
+[[doc]]
+path = "docs/FPGAmixer_Architecture_Roadmap.md"
+role = "reference"
+state = "current"
+about = "The phased plan, key decisions, risks and next steps"
+
+[[doc]]
+path = "docs/after.wav"
+role = "data"
+state = "historical"
+about = "Test audio, after"
+
+[[doc]]
+path = "docs/architecture_for_sound_designers.html"
+role = "reference"
+state = "current"
+about = "The architecture explained for sound designers"
+
+[[doc]]
+path = "docs/architecture_infographic.html"
+role = "reference"
+state = "current"
+about = "Architecture infographic (network, PS/PL, DMA, clocks, inserts)"
+
+[[doc]]
+path = "docs/architecture_modules.md"
+role = "reference"
+state = "current"
+about = "Module boundaries and contracts: front doors, PCM core, control plane, platform"
+
+[[doc]]
+path = "docs/archive/CS4344-45-48_F2.pdf"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: CS4344-45-48_F2.pdf"
+
+[[doc]]
+path = "docs/archive/CS5343-44_F5.pdf"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: CS5343-44_F5.pdf"
+
+[[doc]]
+path = "docs/archive/FPGA Mixer ADC-DAC Pmod Expansion Card.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: FPGA Mixer ADC-DAC Pmod Expansion Card.md"
+
+[[doc]]
+path = "docs/archive/FPGA Network Audio Device.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: FPGA Network Audio Device.md"
+
+[[doc]]
+path = "docs/archive/FPGAmixer_Architecture_Roadmap_arty_z7.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: FPGAmixer_Architecture_Roadmap_arty_z7.md"
+
+[[doc]]
+path = "docs/archive/bugfix_2026-08-14_phase3-noise.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: bugfix_2026-08-14_phase3-noise.md"
+
+[[doc]]
+path = "docs/archive/handoff_codec_interface_timing.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: handoff_codec_interface_timing.md"
+
+[[doc]]
+path = "docs/archive/phase1_i2s_loopback.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: phase1_i2s_loopback.md"
+
+[[doc]]
+path = "docs/archive/phase2_i2s_pcm.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: phase2_i2s_pcm.md"
+
+[[doc]]
+path = "docs/archive/pmodi2s2_sch-2.pdf"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: pmodi2s2_sch-2.pdf"
+
+[[doc]]
+path = "docs/archive/project_status_2026-08-06.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: project_status_2026-08-06.md"
+
+[[doc]]
+path = "docs/archive/project_status_2026-08-07.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: project_status_2026-08-07.md"
+
+[[doc]]
+path = "docs/archive/reset_2026-08-07_phase3-debug.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: reset_2026-08-07_phase3-debug.md"
+
+[[doc]]
+path = "docs/archive/timing_2026-08-21_codec-oddr-constraints.md"
+role = "archive"
+state = "historical"
+about = "Arty Z7 era / datasheet: timing_2026-08-21_codec-oddr-constraints.md"
+
+[[doc]]
+path = "docs/before.wav"
+role = "data"
+state = "historical"
+about = "Test audio, before"
+
+[[doc]]
+path = "docs/buildhost_status_2026-09-21.md"
+role = "status"
+state = "historical"
+about = "The EDF build VM brought up"
+
+[[doc]]
+path = "docs/controller_support_status_2026-10-04.md"
+role = "status"
+state = "historical"
+about = "Controller support F1-F9"
+
+[[doc]]
+path = "docs/dynamics_proposal_2026-11-22.md"
+role = "design"
+state = "current"
+about = "The dynamics pool (in progress)"
+
+[[doc]]
+path = "docs/edf/manifest-amd-edf-rel-v26.06.1.xml"
+role = "data"
+state = "current"
+about = "The pinned EDF release manifest"
+
+[[doc]]
+path = "docs/eq_proposal_2026-11-17.md"
+role = "design"
+state = "current"
+about = "The parametric EQ pool"
+
+[[doc]]
+path = "docs/gptp_spike_2026-09-24.md"
+role = "status"
+state = "historical"
+about = "gPTP bench spike: PASS, 3-4 ns RMS"
+
+[[doc]]
+path = "docs/handoff_2026-09-24_phase4_sd_boot.md"
+role = "prompt"
+state = "historical"
+about = "Phase 4 SD-boot debugging hand-off"
+
+[[doc]]
+path = "docs/hardening_status_2026-10-10.md"
+role = "status"
+state = "historical"
+about = "Hardening: null tests, findings H-F1...H-F8, p15e baseline"
+
+[[doc]]
+path = "docs/insert_architecture_proposal_2026-10-31.md"
+role = "design"
+state = "current"
+about = "Inserts: the router and the DSP pools (LF8)"
+
+[[doc]]
+path = "docs/inserts_controller_spec_2026-10-31.md"
+role = "reference"
+state = "current"
+about = "Inserts, for whoever builds a controller"
+
+[[doc]]
+path = "docs/library_foundation_proposal_2026-10-10.md"
+role = "design"
+state = "current"
+about = "The library foundation, decisions LF1-LF8"
+
+[[doc]]
+path = "docs/logs/fsbl-bitstream-fail_2026-09-24.log"
+role = "data"
+state = "historical"
+about = "FSBL log from the Phase 4 boot debugging"
+
+[[doc]]
+path = "docs/phase10_status_2026-09-29.md"
+role = "status"
+state = "historical"
+about = "Phase 10: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase11_status_2026-09-30.md"
+role = "status"
+state = "historical"
+about = "Phase 11: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase12_status_2026-10-04.md"
+role = "status"
+state = "historical"
+about = "Phase 12: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase13_status_2026-10-06.md"
+role = "status"
+state = "historical"
+about = "Phase 13: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase14_status_2026-10-08.md"
+role = "status"
+state = "historical"
+about = "Phase 14: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase15_status_2026-10-08.md"
+role = "status"
+state = "historical"
+about = "Phase 15: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase4_status_2026-09-22.md"
+role = "status"
+state = "historical"
+about = "Phase 4: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase4_status_2026-09-24.md"
+role = "status"
+state = "historical"
+about = "Phase 4: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase5_status_2026-09-25.md"
+role = "status"
+state = "historical"
+about = "Phase 5: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase6_status_2026-09-25.md"
+role = "status"
+state = "historical"
+about = "Phase 6: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase8_status_2026-09-25.md"
+role = "status"
+state = "historical"
+about = "Phase 8: plan, decisions and results"
+
+[[doc]]
+path = "docs/phase9_status_2026-09-26.md"
+role = "status"
+state = "historical"
+about = "Phase 9: plan, decisions and results"
+
+[[doc]]
+path = "docs/plans/plan_channel_sources_2026-10-06.md"
+role = "plan"
+state = "historical"
+about = "Plan: channel sources"
+
+[[doc]]
+path = "docs/plans/plan_snapshots_2026-10-06.md"
+role = "plan"
+state = "historical"
+about = "Plan: snapshots"
+
+[[doc]]
+path = "docs/plans/plan_virtual_groups_2026-10-06.md"
+role = "plan"
+state = "historical"
+about = "Plan: virtual groups"
+
+[[doc]]
+path = "docs/prompt_after_hardening_2026-10-17.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: after hardening 2026-10-17"
+
+[[doc]]
+path = "docs/prompt_channel_sources_2026-10-08.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: channel sources 2026-10-08"
+
+[[doc]]
+path = "docs/prompt_edf_buildhost_setup.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: edf buildhost setup"
+
+[[doc]]
+path = "docs/prompt_phase11_usb_host.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: phase11 usb host"
+
+[[doc]]
+path = "docs/prompt_phase12_channels_buses.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: phase12 channels buses"
+
+[[doc]]
+path = "docs/prompt_phase14_qol.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: phase14 qol"
+
+[[doc]]
+path = "docs/prompt_phase4_gptp_spike.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: phase4 gptp spike"
+
+[[doc]]
+path = "docs/prompt_phase4_sd_boot_debug.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: phase4 sd boot debug"
+
+[[doc]]
+path = "docs/prompt_phase8_ps_pl_audio_link.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: phase8 ps pl audio link"
+
+[[doc]]
+path = "docs/prompt_phase9_avb.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: phase9 avb"
+
+[[doc]]
+path = "docs/prompt_phase9_p95.md"
+role = "prompt"
+state = "historical"
+about = "Session opening prompt: phase9 p95"
+
+[[doc]]
+path = "docs/proposal_osc_aliases.md"
+role = "design"
+state = "current"
+about = "OSC aliases and linked parameters (not scheduled)"
+
+[[doc]]
+path = "docs/setup_edf_hyperv_vm.md"
+role = "setup"
+state = "current"
+about = "Setting up the EDF/Yocto build VM, and building an image"
+
+[[doc]]
+path = "docs/setup_petalinux_wsl2.md"
+role = "setup"
+state = "superseded"
+about = "PetaLinux on WSL2 (replaced by the EDF VM)"
+
+[[doc]]
+path = "docs/timecode_controller_spec_2026-11-18.md"
+role = "reference"
+state = "current"
+about = "Timecode, for whoever builds a controller"
+
+[[doc]]
+path = "docs/timecode_proposal_2026-11-18.md"
+role = "design"
+state = "current"
+about = "The LTC timecode readout"

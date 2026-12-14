@@ -1,0 +1,1725 @@
+{
+ "project": {
+  "project": {
+   "name": "StudioRunner Core",
+   "codename": "FPGAmixer",
+   "description": "An FPGA digital mixer and audio router on a Zynq UltraScale+ MPSoC, with USB and AVB front doors, controlled over OSC by the StudioRunner app",
+   "repo": "https://github.com/dweeeezil/StudioRunner-Core",
+   "library_repo": "https://github.com/dweeeezil/HDL-DSP-Library",
+   "controller": "StudioRunner (macOS app, a separate repository)",
+   "facts_as_of": "2026-12-14"
+  },
+  "board": {
+   "name": "Digilent Genesys ZU-3EG",
+   "device": "xczu3eg-sfvc784-1-e",
+   "board_part": "digilentinc.com:gzu_3eg:part0:1.0",
+   "ps": "quad Cortex-A53 (aarch64) running Linux; PL clocked from the PS and a 25 MHz board clock"
+  },
+  "audio": {
+   "sample_rate_hz": 48000,
+   "sample_bits": 24,
+   "mclk_hz": 12288000,
+   "frame_cycles": 256,
+   "inputs": 20,
+   "buses": 20,
+   "outputs": 20,
+   "io_ports": 20
+  },
+  "inserts": {
+   "slots_per_pool": 32,
+   "max_per_channel": 8,
+   "latency_frames": 9,
+   "smoothing_k": 8
+  },
+  "control": {
+   "osc_tcp_port": 8000,
+   "osc_udp_port": 8001,
+   "bonjour": "_studiorunner._tcp",
+   "standard": "docs/FPGA Mixer OSC Standard.md"
+  },
+  "toolchain": {
+   "vivado": "2026.1",
+   "linux": "AMD EDF 2026.1 (Yocto scarthgap), built on a Hyper-V VM",
+   "board_python": "3.12"
+  }
+ },
+ "status": {
+  "status": [
+   {
+    "key": "benched",
+    "label": "Benched",
+    "meaning": "Passed a formal test on the hardware (a bench check, null test or soak with recorded results)."
+   },
+   {
+    "key": "works",
+    "label": "Works",
+    "meaning": "Runs on the hardware and the owner confirms it works, but no formal bench test has been run yet."
+   },
+   {
+    "key": "built",
+    "label": "Built",
+    "meaning": "Built and verified in simulation (and, for RTL, through Vivado), but not yet run on the hardware."
+   },
+   {
+    "key": "wip",
+    "label": "In progress",
+    "meaning": "Code exists but is unfinished or unverified."
+   },
+   {
+    "key": "planned",
+    "label": "Planned",
+    "meaning": "Decided or queued; nothing built."
+   },
+   {
+    "key": "retired",
+    "label": "Retired",
+    "meaning": "Was built and used, then removed or replaced."
+   }
+  ]
+ },
+ "features": {
+  "feature": [
+   {
+    "id": "sd-boot",
+    "name": "Linux on the PS, booting from SD",
+    "area": "platform",
+    "phase": "4",
+    "status": "benched",
+    "since": "2026-09-24",
+    "evidence": "docs/phase4_status_2026-09-24.md"
+   },
+   {
+    "id": "osc-control",
+    "name": "Live control over OSC (TCP + UDP), atomic register commits",
+    "area": "control",
+    "phase": "5",
+    "status": "benched",
+    "since": "2026-09-25",
+    "evidence": "docs/phase5_status_2026-09-25.md"
+   },
+   {
+    "id": "persistence",
+    "name": "Every setting saved crash-safely and restored at boot",
+    "area": "control",
+    "phase": "6",
+    "status": "benched",
+    "since": "2026-09-25",
+    "evidence": "docs/phase6_status_2026-09-25.md",
+    "image": "phase6-20260925"
+   },
+   {
+    "id": "usb-device",
+    "name": "USB device front door: the computer sees an 8 x 8 USB audio interface",
+    "area": "frontdoor",
+    "phase": "8",
+    "status": "benched",
+    "since": "2026-09-26",
+    "evidence": "docs/phase8_status_2026-09-25.md",
+    "notes": "Clock-locked by steering the host through the UAC2 feedback endpoint. Bit-exact both ways in the hardening null tests (6 h)."
+   },
+   {
+    "id": "time-shared-core",
+    "name": "Time-shared 20 x 20 matrix core (DSP48E2 lanes)",
+    "area": "core",
+    "phase": "9 (P9.A)",
+    "status": "benched",
+    "since": "2026-09-26",
+    "evidence": "docs/phase9_status_2026-09-26.md",
+    "image": "p9a6-core-20260926"
+   },
+   {
+    "id": "gptp",
+    "name": "gPTP (802.1AS) on the PS Ethernet with hardware timestamps",
+    "area": "platform",
+    "phase": "9 (P9.1)",
+    "status": "benched",
+    "since": "2026-09-26",
+    "evidence": "docs/gptp_spike_2026-09-24.md",
+    "image": "p91-gptp-20260926"
+   },
+   {
+    "id": "media-clock",
+    "name": "The audio clock (mclk) measured and steered onto gPTP time",
+    "area": "platform",
+    "phase": "9 (P9.3, P9.4)",
+    "status": "benched",
+    "since": "2026-09-27",
+    "evidence": "docs/phase9_status_2026-09-26.md",
+    "image": "p94b-steer-20260927"
+   },
+   {
+    "id": "avb",
+    "name": "AVB front door: 8 x 8 AAF streams, AVDECC entity, MSRP",
+    "area": "frontdoor",
+    "phase": "9, 10",
+    "status": "benched",
+    "since": "2026-10-17",
+    "evidence": "docs/hardening_status_2026-10-10.md",
+    "image": "p15a-sources-20261008",
+    "notes": "The Mac lists the board as an AVB device (2026-09-30, phase10_status). Bit-exact both ways in the hardening null tests (6 h, 2026-10-17). Open loose ends: open_items.toml."
+   },
+   {
+    "id": "controller-support",
+    "name": "The StudioRunner app's contract: config reply, errors, ordering, ping, Bonjour, TCP framing",
+    "area": "control",
+    "phase": "controller support",
+    "status": "works",
+    "since": "2026-10-04",
+    "evidence": "docs/controller_support_status_2026-10-04.md",
+    "image": "ctl1-controller-20261004",
+    "notes": "The app connects and drives the board; the F1-F9 checks on the board (T5) have not been run."
+   },
+   {
+    "id": "bus-layer",
+    "name": "Levels on every input, bus and output; input matrix, 20 buses, bus matrix",
+    "area": "core",
+    "phase": "12",
+    "status": "benched",
+    "since": "2026-10-06",
+    "evidence": "docs/phase12_status_2026-10-04.md",
+    "image": "p12-buses-20261005"
+   },
+   {
+    "id": "metering",
+    "name": "Peak meters on every input, bus and output, streamed over UDP",
+    "area": "control",
+    "phase": "13",
+    "status": "benched",
+    "since": "2026-10-06",
+    "evidence": "docs/phase13_status_2026-10-06.md",
+    "image": "p13-meters-20261006"
+   },
+   {
+    "id": "usb-host",
+    "name": "USB host front door: a class-compliant interface (MOTU M2) on the Type-A port",
+    "area": "frontdoor",
+    "phase": "11",
+    "status": "benched",
+    "since": "2026-10-07",
+    "evidence": "docs/phase11_status_2026-09-30.md",
+    "image": "p11h3-usbhost-20261007",
+    "notes": "Resampled to mclk in Linux (libsamplerate + a ratio servo). Soak of several hours with no clicks."
+   },
+   {
+    "id": "snapshots",
+    "name": "Snapshots: save, recall and undo whole mixer states on the board",
+    "area": "control",
+    "phase": "14",
+    "status": "benched",
+    "since": "2026-10-08",
+    "evidence": "docs/phase14_status_2026-10-08.md",
+    "image": "p14s-snapshots-20261008"
+   },
+   {
+    "id": "virtual-groups",
+    "name": "Virtual groups: linked channel parameters (and inserts)",
+    "area": "control",
+    "phase": "14",
+    "status": "benched",
+    "since": "2026-10-08",
+    "evidence": "docs/phase14_status_2026-10-08.md",
+    "image": "p14g2-vgroups-20261008"
+   },
+   {
+    "id": "channel-names",
+    "name": "Channel names",
+    "area": "control",
+    "phase": "14",
+    "status": "works",
+    "since": "2026-10-08",
+    "evidence": "docs/phase14_status_2026-10-08.md",
+    "image": "p15a-sources-20261008"
+   },
+   {
+    "id": "channel-sources",
+    "name": "I/O patch (any port to any channel) and runtime channel counts",
+    "area": "core",
+    "phase": "15",
+    "status": "benched",
+    "since": "2026-10-08",
+    "evidence": "docs/phase15_status_2026-10-08.md",
+    "image": "p15a-sources-20261008"
+   },
+   {
+    "id": "hardening",
+    "name": "Hardening: bit-exact null tests, control stress, fixes H-F1 ... H-F8",
+    "area": "platform",
+    "phase": "hardening",
+    "status": "benched",
+    "since": "2026-10-26",
+    "evidence": "docs/hardening_status_2026-10-10.md",
+    "image": "p15e-hardening-20261026",
+    "notes": "p15e is the last formally benched baseline (git tag p15e-baseline)."
+   },
+   {
+    "id": "multi-frame-core",
+    "name": "A core chain may span several frames (LF1)",
+    "area": "core",
+    "phase": "library foundation",
+    "status": "works",
+    "since": "2026-11-18",
+    "evidence": "docs/library_foundation_proposal_2026-10-10.md",
+    "image": "eq2-eqfix-20261118"
+   },
+   {
+    "id": "smoothing",
+    "name": "Click-free coefficient changes (coef_smooth on every gain and matrix)",
+    "area": "core",
+    "phase": "library foundation (LF2, LF3)",
+    "status": "works",
+    "since": "2026-11-18",
+    "evidence": "docs/library_foundation_proposal_2026-10-10.md",
+    "image": "eq2-eqfix-20261118"
+   },
+   {
+    "id": "dsp-library",
+    "name": "The HDL DSP library: block template, primitives, bit-exact models (submodule src/lib)",
+    "area": "tooling",
+    "phase": "library foundation (LF5)",
+    "status": "works",
+    "since": "2026-11-18",
+    "evidence": "docs/library_foundation_proposal_2026-10-10.md"
+   },
+   {
+    "id": "inserts",
+    "name": "Inserts: DSP pools off to the side, any processor on any channel, pre-fader, in any order",
+    "area": "dsp",
+    "phase": "library foundation (LF8)",
+    "status": "works",
+    "since": "2026-11-18",
+    "evidence": "docs/insert_architecture_proposal_2026-10-31.md",
+    "image": "eq2-eqfix-20261118",
+    "notes": "Exercised on the board through EQ inserts."
+   },
+   {
+    "id": "gain-pool",
+    "name": "Gain pool (pool 0, the template block)",
+    "area": "dsp",
+    "phase": "library foundation (LF8)",
+    "status": "built",
+    "since": "2026-10-31",
+    "evidence": "docs/insert_architecture_proposal_2026-10-31.md",
+    "image": "lf8-inserts-20261101",
+    "notes": "In every image since eq2, but not used on its own on the board."
+   },
+   {
+    "id": "eq",
+    "name": "Parametric EQ: 8 bands (peak, shelves, high- and low-pass), state-variable filters",
+    "area": "dsp",
+    "phase": "7",
+    "status": "works",
+    "since": "2026-12-14",
+    "evidence": "docs/eq_proposal_2026-11-17.md",
+    "image": "eq2-eqfix-20261118",
+    "notes": "Works end to end from the StudioRunner app (2026-12-14). The formal bench is deferred to a batch test (proposal sec. 7.9)."
+   },
+   {
+    "id": "timecode",
+    "name": "LTC timecode readout from any input port",
+    "area": "control",
+    "phase": "timecode",
+    "status": "works",
+    "since": "2026-11-22",
+    "evidence": "docs/timecode_proposal_2026-11-18.md",
+    "image": "tc1-timecode-20261119",
+    "notes": "The formal bench (proposal sec. 12.2) is deferred to the batch test."
+   },
+   {
+    "id": "dynamics",
+    "name": "Dynamics: compressor, expander and gate with sidechain keys and linked detection",
+    "area": "dsp",
+    "phase": "7",
+    "status": "wip",
+    "since": "2026-11-22",
+    "evidence": "docs/dynamics_proposal_2026-11-22.md",
+    "notes": "Steps A (the model) and B (lib_dynamics, bit-exact in simulation and on the netlist) are built. Step C (router keys, pool 2, the server) is code that has never been simulated or tested."
+   },
+   {
+    "id": "delay",
+    "name": "Delay pool",
+    "area": "dsp",
+    "phase": "7",
+    "status": "planned",
+    "evidence": "docs/FPGAmixer_Architecture_Roadmap.md"
+   },
+   {
+    "id": "mute",
+    "name": "Mute",
+    "area": "core",
+    "phase": "7",
+    "status": "planned",
+    "evidence": "docs/FPGAmixer_Architecture_Roadmap.md"
+   },
+   {
+    "id": "pmod-i2s",
+    "name": "Pmod I2S2 analog I/O (the first front door)",
+    "area": "frontdoor",
+    "phase": "1-3, 3.5",
+    "status": "retired",
+    "since": "2026-10-07",
+    "evidence": "docs/phase11_status_2026-09-30.md",
+    "notes": "Replaced by the USB host front door; the RTL is in src/archive/."
+   }
+  ]
+ },
+ "frontdoors": {
+  "frontdoor": [
+   {
+    "id": "usb-host",
+    "name": "USB host: an audio interface on the board",
+    "connector": "USB Type-A (PS USB1, host mode)",
+    "device": "MOTU M2 (class-compliant, 2 x 2); the board's analog I/O",
+    "link": "link #3 (u_link3, ALSA card FPGAmixerLink3)",
+    "ports": "0-3 (the M2 uses 0-1)",
+    "clocking": "the interface runs on its own clock: resampled to mclk in Linux (libsamplerate) with a ratio servo per direction",
+    "linux": "yocto/meta-fpgamixer/recipes-apps/fpgamixer-usbhost",
+    "feature": "usb-host"
+   },
+   {
+    "id": "usb-device",
+    "name": "USB device: the board as a computer's audio interface",
+    "connector": "USB Type-C (PS USB0, device mode)",
+    "device": "UAC2 gadget (f_uac2, patched for one clock source), 8 x 8; the Mac lists it as 'Topology Control'",
+    "link": "link #1 (u_link, ALSA card FPGAmixerLink)",
+    "ports": "4-11",
+    "clocking": "the host is steered to mclk through the UAC2 feedback endpoint (a pitch servo in the bridge); no resampling",
+    "linux": "yocto/meta-fpgamixer/recipes-apps/fpgamixer-usb-gadget, fpgamixer-usb-bridge",
+    "feature": "usb-device"
+   },
+   {
+    "id": "avb",
+    "name": "AVB: network audio over Ethernet",
+    "connector": "Gigabit Ethernet (TI DP83867, PS GEM0, IEEE 1588 timestamps)",
+    "device": "IEEE 1722 AAF talker and listener, 8 channels each way; AVDECC entity and MSRP/MVRP; the Mac lists it as 'StudioRunner AVB'",
+    "link": "link #2 (u_link2, ALSA card FPGAmixerLink2)",
+    "ports": "12-19",
+    "clocking": "mclk is steered onto gPTP time, so the stream and the core share one clock; no servo",
+    "linux": "yocto/meta-fpgamixer/recipes-apps/fpgamixer-avb, fpgamixer-gptp, fpgamixer-mediaclock; tools/avb_entityd.py",
+    "feature": "avb"
+   },
+   {
+    "id": "pmod-i2s",
+    "name": "Pmod I2S2 analog I/O",
+    "connector": "Pmod ports JB and JC",
+    "device": "two Digilent Pmod I2S2 (CS4344 DAC, CS5343 ADC)",
+    "link": "direct I2S in the PL (no PS)",
+    "ports": "0-3 until Phase 11",
+    "clocking": "I2S clocks derived from mclk",
+    "linux": "none",
+    "feature": "pmod-i2s"
+   }
+  ]
+ },
+ "windows": {
+  "window": [
+   {
+    "name": "matrix",
+    "base": 2147483648,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1297633281
+    ],
+    "rtl": "src/rtl/matrix_regs_axil.sv",
+    "instance": "u_regs",
+    "python": "MatrixHW",
+    "zone": "inputMatrix",
+    "feature": "osc-control",
+    "about": "input matrix (input -> bus since Phase 12)"
+   },
+   {
+    "name": "linkstat",
+    "base": 2147487744,
+    "size": 4096,
+    "kind": "stat",
+    "ids": [
+     1280004097
+    ],
+    "rtl": "src/rtl/pcm_link_stat_regs.sv",
+    "instance": "u_link_stat",
+    "python": "LinkStatHW",
+    "feature": "usb-device",
+    "about": "PS-PL link #1 counters and FIFO watermarks"
+   },
+   {
+    "name": "mclk",
+    "base": 2147491840,
+    "size": 4096,
+    "kind": "stat",
+    "ids": [
+     1296257025
+    ],
+    "rtl": "src/rtl/media_clock_stat_regs.sv",
+    "instance": "u_mclk_stat",
+    "python": "MediaClockHW",
+    "feature": "media-clock",
+    "about": "mclk measured against the gPTP second"
+   },
+   {
+    "name": "mclkctl",
+    "base": 2147495936,
+    "size": 4096,
+    "kind": "reg",
+    "ids": [
+     1297305601
+    ],
+    "rtl": "src/rtl/media_clock_ctrl_regs.sv",
+    "instance": "u_mclk_ctrl",
+    "python": "MediaClockSteerHW",
+    "feature": "media-clock",
+    "about": "mclk steering rate (MMCM fine phase shift)"
+   },
+   {
+    "name": "linkstat2",
+    "base": 2147500032,
+    "size": 4096,
+    "kind": "stat",
+    "ids": [
+     1280004097
+    ],
+    "rtl": "src/rtl/pcm_link_stat_regs.sv",
+    "instance": "u_link2_stat",
+    "python": "LinkStatHW",
+    "feature": "avb",
+    "about": "PS-PL link #2 (AVB) counters"
+   },
+   {
+    "name": "busmatrix",
+    "base": 2147504128,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1297633281
+    ],
+    "rtl": "src/rtl/matrix_regs_axil.sv",
+    "instance": "u_busmx_regs",
+    "python": "MatrixHW",
+    "zone": "busMatrix",
+    "feature": "bus-layer",
+    "about": "bus matrix (bus -> output)"
+   },
+   {
+    "name": "inlevel",
+    "base": 2147508224,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1196314625
+    ],
+    "rtl": "src/rtl/gain_regs_axil.sv",
+    "instance": "u_inlvl_regs",
+    "python": "InputLevelHW",
+    "zone": "inputChannel",
+    "feature": "bus-layer",
+    "about": "input levels"
+   },
+   {
+    "name": "buslevel",
+    "base": 2147512320,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1196314625
+    ],
+    "rtl": "src/rtl/gain_regs_axil.sv",
+    "instance": "u_buslvl_regs",
+    "python": "BusLevelHW",
+    "zone": "busChannel",
+    "feature": "bus-layer",
+    "about": "bus levels"
+   },
+   {
+    "name": "outlevel",
+    "base": 2147516416,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1196314625
+    ],
+    "rtl": "src/rtl/gain_regs_axil.sv",
+    "instance": "u_outlvl_regs",
+    "python": "OutputLevelHW",
+    "zone": "outputChannel",
+    "feature": "bus-layer",
+    "about": "output levels"
+   },
+   {
+    "name": "inmeter",
+    "base": 2147520512,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1347112961
+    ],
+    "rtl": "src/rtl/peak_regs_axil.sv",
+    "instance": "u_inmtr_regs",
+    "python": "InputMeterHW",
+    "feature": "metering",
+    "about": "input peak meters (COMMIT = SNAP)"
+   },
+   {
+    "name": "busmeter",
+    "base": 2147524608,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1347112961
+    ],
+    "rtl": "src/rtl/peak_regs_axil.sv",
+    "instance": "u_busmtr_regs",
+    "python": "BusMeterHW",
+    "feature": "metering",
+    "about": "bus peak meters"
+   },
+   {
+    "name": "outmeter",
+    "base": 2147528704,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1347112961
+    ],
+    "rtl": "src/rtl/peak_regs_axil.sv",
+    "instance": "u_outmtr_regs",
+    "python": "OutputMeterHW",
+    "feature": "metering",
+    "about": "output peak meters"
+   },
+   {
+    "name": "linkstat3",
+    "base": 2147532800,
+    "size": 4096,
+    "kind": "stat",
+    "ids": [
+     1280004097
+    ],
+    "rtl": "src/rtl/pcm_link_stat_regs.sv",
+    "instance": "u_link3_stat",
+    "python": "LinkStatHW",
+    "feature": "usb-host",
+    "about": "PS-PL link #3 (USB host) counters"
+   },
+   {
+    "name": "inpatch",
+    "base": 2147536896,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1347702785
+    ],
+    "rtl": "src/rtl/patch_regs_axil.sv",
+    "instance": "u_inpatch_regs",
+    "python": "InputPatchHW",
+    "zone": "inputChannel",
+    "feature": "channel-sources",
+    "about": "input patch: each input channel's source port"
+   },
+   {
+    "name": "outpatch",
+    "base": 2147540992,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1347702785
+    ],
+    "rtl": "src/rtl/patch_regs_axil.sv",
+    "instance": "u_outpatch_regs",
+    "python": "OutputPatchHW",
+    "zone": "outputChannel",
+    "feature": "channel-sources",
+    "about": "output patch: each output channel's destination port"
+   },
+   {
+    "name": "insert",
+    "base": 2147545088,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1230131201,
+     1230131202
+    ],
+    "rtl": "src/rtl/insert_router_regs_axil.sv",
+    "instance": "u_insert_regs",
+    "python": "InsertRouterHW",
+    "feature": "inserts",
+    "about": "insert router tables (RETURN per channel, SOURCE per pool slot; rev 2 adds the dynamics KEY table, in progress)"
+   },
+   {
+    "name": "gainpool",
+    "base": 2147549184,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1414549505
+    ],
+    "rtl": "src/lib/template/lib_template_regs_axil.sv",
+    "instance": "u_gpool_regs",
+    "python": "GainPoolHW",
+    "zone": "gain",
+    "feature": "gain-pool",
+    "about": "pool 0: gain, 32 slots"
+   },
+   {
+    "name": "timecode",
+    "base": 2147553280,
+    "size": 4096,
+    "kind": "reg",
+    "ids": [
+     1413697537
+    ],
+    "rtl": "src/rtl/timecode_regs_axil.sv",
+    "instance": "u_timecode_regs",
+    "python": "TimecodeHW",
+    "feature": "timecode",
+    "about": "LTC decoder: source port select and the decoded time"
+   },
+   {
+    "name": "eqpool",
+    "base": 2147557376,
+    "size": 8192,
+    "kind": "coef",
+    "ids": [
+     1162956801
+    ],
+    "rtl": "src/lib/blocks/svf_eq/lib_svf_eq_regs_axil.sv",
+    "instance": "u_eqpool_regs",
+    "python": "EqPoolHW",
+    "zone": "eq",
+    "feature": "eq",
+    "about": "pool 1: EQ, 32 slots x 8 bands"
+   },
+   {
+    "name": "dynpool",
+    "base": 2147565568,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1146703873
+    ],
+    "rtl": "src/lib/blocks/dynamics/lib_dynamics_regs_axil.sv",
+    "instance": "u_dynpool_regs",
+    "python": "DynPoolHW",
+    "zone": "dyn",
+    "feature": "dynamics",
+    "about": "pool 2: dynamics, 32 slots (in progress)"
+   },
+   {
+    "name": "dynmeter",
+    "base": 2147569664,
+    "size": 4096,
+    "kind": "coef",
+    "ids": [
+     1347112961
+    ],
+    "rtl": "src/rtl/peak_regs_axil.sv",
+    "instance": "u_dynmtr_regs",
+    "python": "DynMeterHW",
+    "feature": "dynamics",
+    "about": "dynamics gain-reduction meters, one per slot (in progress)"
+   },
+   {
+    "name": "formatter1",
+    "base": 2148532224,
+    "size": 65536,
+    "kind": "driver",
+    "driver": "xlnx_formatter_pcm (ALSA card FPGAmixerLink)",
+    "feature": "usb-device",
+    "about": "AMD Audio Formatter #1, link #1 (USB device front door)"
+   },
+   {
+    "name": "formatter2",
+    "base": 2148597760,
+    "size": 65536,
+    "kind": "driver",
+    "driver": "xlnx_formatter_pcm (ALSA card FPGAmixerLink2)",
+    "feature": "avb",
+    "about": "AMD Audio Formatter #2, link #2 (AVB front door)"
+   },
+   {
+    "name": "formatter3",
+    "base": 2148663296,
+    "size": 65536,
+    "kind": "driver",
+    "driver": "xlnx_formatter_pcm (ALSA card FPGAmixerLink3)",
+    "feature": "usb-host",
+    "about": "AMD Audio Formatter #3, link #3 (USB host front door)"
+   }
+  ]
+ },
+ "pools": {
+  "pool": [
+   {
+    "zone": "gain",
+    "index": 0,
+    "block": "lib_template",
+    "library_path": "src/lib/template",
+    "window": "gainpool",
+    "slots": 32,
+    "feature": "gain-pool",
+    "about": "a gain per slot; the template every pool block starts from"
+   },
+   {
+    "zone": "eq",
+    "index": 1,
+    "block": "lib_svf_eq",
+    "library_path": "src/lib/blocks/svf_eq",
+    "window": "eqpool",
+    "slots": 32,
+    "dsps": 28,
+    "feature": "eq",
+    "about": "8 bands per slot (peak, low/high shelf, high/low-pass), TPT state-variable filters; type changes pass through flat"
+   },
+   {
+    "zone": "dyn",
+    "index": 2,
+    "block": "lib_dynamics",
+    "library_path": "src/lib/blocks/dynamics",
+    "window": "dynpool",
+    "meter_window": "dynmeter",
+    "slots": 32,
+    "dsps": 11,
+    "feature": "dynamics",
+    "about": "compressor, expander or gate per slot; sidechain key from any input or bus; detectors linked through virtual groups"
+   }
+  ]
+ },
+ "zones": {
+  "system": {
+   "settings": [
+    "deviceName",
+    "sampleRate",
+    "inputCount",
+    "busCount",
+    "outputCount"
+   ]
+  },
+  "zone": [
+   {
+    "name": "inputChannel",
+    "kind": "channels",
+    "size": 20,
+    "feature": "bus-layer",
+    "modules": [
+     "level",
+     "source",
+     "inserts",
+     "vgroup",
+     "name"
+    ]
+   },
+   {
+    "name": "inputMatrix",
+    "kind": "matrix",
+    "size": "20x20",
+    "feature": "osc-control",
+    "modules": [
+     "level"
+    ]
+   },
+   {
+    "name": "busChannel",
+    "kind": "channels",
+    "size": 20,
+    "feature": "bus-layer",
+    "modules": [
+     "level",
+     "inserts",
+     "vgroup",
+     "name"
+    ]
+   },
+   {
+    "name": "busMatrix",
+    "kind": "matrix",
+    "size": "20x20",
+    "feature": "bus-layer",
+    "modules": [
+     "level"
+    ]
+   },
+   {
+    "name": "outputChannel",
+    "kind": "channels",
+    "size": 20,
+    "feature": "bus-layer",
+    "modules": [
+     "level",
+     "destination",
+     "inserts",
+     "vgroup",
+     "name"
+    ]
+   },
+   {
+    "name": "gain",
+    "kind": "pool",
+    "size": 32,
+    "feature": "gain-pool",
+    "modules": [
+     "gain_level"
+    ]
+   },
+   {
+    "name": "eq",
+    "kind": "pool",
+    "size": 32,
+    "feature": "eq",
+    "modules": [
+     "eq_on",
+     "eq_band1_on",
+     "eq_band1_type",
+     "eq_band1_freq",
+     "eq_band1_gain",
+     "eq_band1_q",
+     "eq_band2_on",
+     "eq_band2_type",
+     "eq_band2_freq",
+     "eq_band2_gain",
+     "eq_band2_q",
+     "eq_band3_on",
+     "eq_band3_type",
+     "eq_band3_freq",
+     "eq_band3_gain",
+     "eq_band3_q",
+     "eq_band4_on",
+     "eq_band4_type",
+     "eq_band4_freq",
+     "eq_band4_gain",
+     "eq_band4_q",
+     "eq_band5_on",
+     "eq_band5_type",
+     "eq_band5_freq",
+     "eq_band5_gain",
+     "eq_band5_q",
+     "eq_band6_on",
+     "eq_band6_type",
+     "eq_band6_freq",
+     "eq_band6_gain",
+     "eq_band6_q",
+     "eq_band7_on",
+     "eq_band7_type",
+     "eq_band7_freq",
+     "eq_band7_gain",
+     "eq_band7_q",
+     "eq_band8_on",
+     "eq_band8_type",
+     "eq_band8_freq",
+     "eq_band8_gain",
+     "eq_band8_q"
+    ]
+   },
+   {
+    "name": "dyn",
+    "kind": "pool",
+    "size": 32,
+    "feature": "dynamics",
+    "modules": [
+     "dyn_on",
+     "dyn_mode",
+     "dyn_threshold",
+     "dyn_ratio",
+     "dyn_knee",
+     "dyn_attack",
+     "dyn_hold",
+     "dyn_release",
+     "dyn_range",
+     "dyn_makeup",
+     "dyn_key",
+     "dyn_key_hpf"
+    ]
+   }
+  ]
+ },
+ "images": {
+  "image": [
+   {
+    "name": "phase6-20260925",
+    "date": "2026-09-25",
+    "state": "superseded",
+    "md5": "c3ef84544a09548ad80192483018e77f",
+    "doc": "docs/phase6_status_2026-09-25.md",
+    "purpose": "Phase 6: parameter persistence"
+   },
+   {
+    "name": "p8-usb-20260925",
+    "date": "2026-09-25",
+    "state": "superseded",
+    "md5": "b3604ac9ccbf5a1678848f567381bc2a",
+    "doc": "docs/phase8_status_2026-09-25.md",
+    "purpose": "Phase 8: first UAC2 gadget (USB device mode)"
+   },
+   {
+    "name": "p8-usb-20260926",
+    "date": "2026-09-26",
+    "state": "superseded",
+    "md5": "fef80c617cc91b8836cafd0cbf6806c3",
+    "doc": "docs/phase8_status_2026-09-25.md",
+    "purpose": "Phase 8: USB gadget fixes"
+   },
+   {
+    "name": "p8-link-20260926",
+    "date": "2026-09-26",
+    "state": "superseded",
+    "md5": "7ef7a02682d4aabe1dc16c57f41f0ded",
+    "doc": "docs/phase8_status_2026-09-25.md",
+    "purpose": "Phase 8: PS-PL link #1 and its ALSA card"
+   },
+   {
+    "name": "p8-bridge-20260926",
+    "date": "2026-09-26",
+    "state": "superseded",
+    "md5": "4a6e35e876c4ac32a164acf1b8b93bdc",
+    "doc": "docs/phase8_status_2026-09-25.md",
+    "purpose": "Phase 8: USB <-> link bridge with the pitch servo"
+   },
+   {
+    "name": "p8-1dev-20260926",
+    "date": "2026-09-26",
+    "state": "superseded",
+    "md5": "fd8f5ed3f7587a84c20711accbaba123",
+    "doc": "docs/phase8_status_2026-09-25.md",
+    "purpose": "Phase 8: one 8 x 8 USB device (f_uac2 single clock source)"
+   },
+   {
+    "name": "p9a6-core-20260926",
+    "date": "2026-09-26",
+    "state": "superseded",
+    "md5": "f861eeaa9d0a8ff57aa732bccdb5cfdb",
+    "doc": "docs/phase9_status_2026-09-26.md",
+    "purpose": "Phase 9 P9.A: time-shared 20 x 20 core"
+   },
+   {
+    "name": "p91-gptp-20260926",
+    "date": "2026-09-26",
+    "state": "superseded",
+    "md5": "2a5b89f2e689402ca836c7835e164724",
+    "doc": "docs/phase9_status_2026-09-26.md",
+    "purpose": "Phase 9 P9.1: gPTP at boot"
+   },
+   {
+    "name": "p93-mclk-20260926",
+    "date": "2026-09-26",
+    "state": "superseded",
+    "md5": "33828acc79c9332bcfbf0462aee2c6f2",
+    "doc": "docs/phase9_status_2026-09-26.md",
+    "purpose": "Phase 9 P9.3: mclk measured against gPTP"
+   },
+   {
+    "name": "p94a-retune-20260927",
+    "date": "2026-09-27",
+    "state": "superseded",
+    "md5": "57f99068b9ec103cb0fae5027607f96d",
+    "doc": "docs/phase9_status_2026-09-26.md",
+    "purpose": "Phase 9 P9.4a: MMCM retune"
+   },
+   {
+    "name": "p94b-steer-20260927",
+    "date": "2026-09-27",
+    "state": "superseded",
+    "md5": "842f6651853d77c523fafa9f3ca18ab3",
+    "doc": "docs/phase9_status_2026-09-26.md",
+    "purpose": "Phase 9 P9.4b: mclk steered onto gPTP"
+   },
+   {
+    "name": "p95-link2-20260927",
+    "date": "2026-09-27",
+    "state": "superseded",
+    "md5": "a2977a6799b2dcece4c64dfe65bc71e5",
+    "doc": "docs/phase9_status_2026-09-26.md",
+    "purpose": "Phase 9 P9.5: second PS-PL link"
+   },
+   {
+    "name": "p96-avb-20260928",
+    "date": "2026-09-28",
+    "state": "superseded",
+    "md5": "c54a318fef2e5b2a7bff0f1aaaace331",
+    "doc": "docs/phase9_status_2026-09-26.md",
+    "purpose": "Phase 9 P9.6: AVB streams (AAF, CBS)"
+   },
+   {
+    "name": "p97-bridge-20260928",
+    "date": "2026-09-28",
+    "state": "superseded",
+    "md5": "3684b5a5db49fa6621f814f875bb0151",
+    "doc": "docs/phase9_status_2026-09-26.md",
+    "purpose": "Phase 9 P9.7: AVB <-> link bridge"
+   },
+   {
+    "name": "p10-avdecc-20260929",
+    "date": "2026-09-29",
+    "state": "superseded",
+    "md5": "4a4b5c2ab6fb109aecf407db6d589b64",
+    "doc": "docs/phase10_status_2026-09-29.md",
+    "purpose": "Phase 10: AVDECC entity and MSRP"
+   },
+   {
+    "name": "p10b-ptpfix-20260930",
+    "date": "2026-09-30",
+    "state": "superseded",
+    "md5": "910bcc262a6b0559cc86f2eea11a02a5",
+    "doc": "docs/phase10_status_2026-09-29.md",
+    "purpose": "Phase 10: gPTP fix"
+   },
+   {
+    "name": "p10c-bridgefix-20260930",
+    "date": "2026-09-30",
+    "state": "superseded",
+    "md5": "443ace666b85395cf4750cd805ccfb75",
+    "doc": "docs/phase10_status_2026-09-29.md",
+    "purpose": "Phase 10: bridge fix"
+   },
+   {
+    "name": "p10d-clockfix-20260930",
+    "date": "2026-09-30",
+    "state": "superseded",
+    "md5": "885f90c25aa5d19842374768a412d849",
+    "doc": "docs/phase10_status_2026-09-29.md",
+    "purpose": "Phase 10: clock fix"
+   },
+   {
+    "name": "p10e-names-20260930",
+    "date": "2026-09-30",
+    "state": "superseded",
+    "md5": "bf1e5cc4b3c27660e07745a425345bb7",
+    "doc": "docs/phase10_status_2026-09-29.md",
+    "purpose": "Phase 10: device names"
+   },
+   {
+    "name": "ctl1-controller-20261004",
+    "date": "2026-10-04",
+    "state": "superseded",
+    "md5": "f8f37f53b1f22910c1b471add8c2af90",
+    "doc": "docs/controller_support_status_2026-10-04.md",
+    "purpose": "Controller support: the StudioRunner app connects"
+   },
+   {
+    "name": "p12-buses-20261005",
+    "date": "2026-10-05",
+    "state": "superseded",
+    "md5": "ea844f489080fb0238f72743d0333844",
+    "doc": "docs/phase12_status_2026-10-04.md",
+    "purpose": "Phase 12: levels and the bus layer"
+   },
+   {
+    "name": "p13-meters-20261006",
+    "date": "2026-10-06",
+    "state": "superseded",
+    "md5": "9270c3490b28010440bf20c070515d5b",
+    "doc": "docs/phase13_status_2026-10-06.md",
+    "purpose": "Phase 13: metering"
+   },
+   {
+    "name": "p11h2-usbhost-20261006",
+    "date": "2026-10-06",
+    "state": "superseded",
+    "md5": "47c9fbe7cd4cd3f8e0390dcdbcbd1f61",
+    "doc": "docs/phase11_status_2026-09-30.md",
+    "purpose": "Phase 11 H.2: USB host bridge"
+   },
+   {
+    "name": "p11h2b-usbhost-20261007",
+    "date": "2026-10-07",
+    "state": "superseded",
+    "md5": "b36663e1a23fb4b15c932db7ae684996",
+    "doc": "docs/phase11_status_2026-09-30.md",
+    "purpose": "Phase 11 H.2: USB host bridge fix"
+   },
+   {
+    "name": "p11h3-usbhost-20261007",
+    "date": "2026-10-07",
+    "state": "superseded",
+    "md5": "d18f09bee3b7759dc15c274d56d53926",
+    "doc": "docs/phase11_status_2026-09-30.md",
+    "purpose": "Phase 11 H.3: link #3, the Pmods removed"
+   },
+   {
+    "name": "p14s-snapshots-20261008",
+    "date": "2026-10-08",
+    "state": "superseded",
+    "md5": "7a7bd10a82cfde51fe5f4df8945d217e",
+    "doc": "docs/phase14_status_2026-10-08.md",
+    "purpose": "Phase 14: snapshots"
+   },
+   {
+    "name": "p14g-vgroups-20261008",
+    "date": "2026-10-08",
+    "state": "superseded",
+    "md5": "a60916131d91768313a4ffae1b7131ea",
+    "doc": "docs/phase14_status_2026-10-08.md",
+    "purpose": "Phase 14: virtual groups"
+   },
+   {
+    "name": "p14g2-vgroups-20261008",
+    "date": "2026-10-08",
+    "state": "superseded",
+    "md5": "01dbbd7a17e7eea8866c8444352bf57b",
+    "doc": "docs/phase14_status_2026-10-08.md",
+    "purpose": "Phase 14: virtual groups, fix"
+   },
+   {
+    "name": "p15a-sources-20261008",
+    "date": "2026-10-08",
+    "state": "fallback",
+    "md5": "1179c83d18bd5a396150cfdf50dc4038",
+    "doc": "docs/phase15_status_2026-10-08.md",
+    "purpose": "Phase 15: channel sources and counts; the fallback image"
+   },
+   {
+    "name": "p15b-health-20261010",
+    "date": "2026-10-10",
+    "state": "withdrawn",
+    "md5": "b9a2d41d91b8c3b4d58f362bd5b9e480",
+    "doc": "docs/hardening_status_2026-10-10.md",
+    "purpose": "Hardening: health tools; broke board -> Mac AVB, withdrawn"
+   },
+   {
+    "name": "p15c-hardening-20261017",
+    "date": "2026-10-17",
+    "state": "superseded",
+    "md5": "fa18e15def399f9000bde2d718d3f272",
+    "doc": "docs/hardening_status_2026-10-10.md",
+    "purpose": "Hardening: clock-step fix (H-F4), H-F1, H-F5"
+   },
+   {
+    "name": "p15d-hardening-20261025",
+    "date": "2026-10-25",
+    "state": "superseded",
+    "md5": "b21e30c158db4330796322f8e94e2269",
+    "doc": "docs/hardening_status_2026-10-10.md",
+    "purpose": "Hardening: Ethernet PAUSE off (H-F7), persistent journal"
+   },
+   {
+    "name": "p15e-hardening-20261026",
+    "date": "2026-10-26",
+    "state": "baseline",
+    "md5": "158f9344478b658df63a0e0109c636bf",
+    "doc": "docs/hardening_status_2026-10-10.md",
+    "purpose": "Hardening: USB request queue 8 (H-F8); the last formally benched baseline"
+   },
+   {
+    "name": "lf2-smooth-20261031",
+    "date": "2026-10-31",
+    "state": "not-flashed",
+    "md5": "30d0fe3b2843267baea54b159083e5f6",
+    "doc": "docs/library_foundation_proposal_2026-10-10.md",
+    "purpose": "Library foundation: multi-frame core and smoothing (LF1-LF3)"
+   },
+   {
+    "name": "lf8-inserts-20261101",
+    "date": "2026-11-01",
+    "state": "not-flashed",
+    "md5": "06aa00e44f8ea7ede6f98f9c2317904d",
+    "doc": "docs/insert_architecture_proposal_2026-10-31.md",
+    "purpose": "Library foundation: inserts and the gain pool (LF8)"
+   },
+   {
+    "name": "eq1-eq-20261118",
+    "date": "2026-11-18",
+    "state": "failed",
+    "md5": "ac365a9d81c0040fec4bc2a7721d852b",
+    "doc": "docs/eq_proposal_2026-11-17.md",
+    "purpose": "EQ pool; negative samples went to full scale (synthesis trimmed a RAM's sign)"
+   },
+   {
+    "name": "eq2-eqfix-20261118",
+    "date": "2026-11-18",
+    "state": "superseded",
+    "md5": "a3bb6e17007a0b92fafe25b9242abf82",
+    "doc": "docs/eq_proposal_2026-11-17.md",
+    "purpose": "EQ pool, fixed"
+   },
+   {
+    "name": "tc1-timecode-20261119",
+    "date": "2026-11-19",
+    "state": "on-board",
+    "md5": "8d1140124cac8901489171b521d96996",
+    "doc": "docs/timecode_proposal_2026-11-18.md",
+    "purpose": "Timecode readout (with everything before it)"
+   }
+  ]
+ },
+ "docs": {
+  "doc": [
+   {
+    "path": "docs/FPGA Mixer OSC Standard.md",
+    "role": "reference",
+    "state": "current",
+    "about": "The OSC protocol: zones, values, config, meters, inserts, snapshots, timecode"
+   },
+   {
+    "path": "docs/FPGAmixer_Architecture_Roadmap.md",
+    "role": "reference",
+    "state": "current",
+    "about": "The phased plan, key decisions, risks and next steps"
+   },
+   {
+    "path": "docs/after.wav",
+    "role": "data",
+    "state": "historical",
+    "about": "Test audio, after"
+   },
+   {
+    "path": "docs/architecture_for_sound_designers.html",
+    "role": "reference",
+    "state": "current",
+    "about": "The architecture explained for sound designers"
+   },
+   {
+    "path": "docs/architecture_infographic.html",
+    "role": "reference",
+    "state": "current",
+    "about": "Architecture infographic (network, PS/PL, DMA, clocks, inserts)"
+   },
+   {
+    "path": "docs/architecture_modules.md",
+    "role": "reference",
+    "state": "current",
+    "about": "Module boundaries and contracts: front doors, PCM core, control plane, platform"
+   },
+   {
+    "path": "docs/archive/CS4344-45-48_F2.pdf",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: CS4344-45-48_F2.pdf"
+   },
+   {
+    "path": "docs/archive/CS5343-44_F5.pdf",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: CS5343-44_F5.pdf"
+   },
+   {
+    "path": "docs/archive/FPGA Mixer ADC-DAC Pmod Expansion Card.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: FPGA Mixer ADC-DAC Pmod Expansion Card.md"
+   },
+   {
+    "path": "docs/archive/FPGA Network Audio Device.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: FPGA Network Audio Device.md"
+   },
+   {
+    "path": "docs/archive/FPGAmixer_Architecture_Roadmap_arty_z7.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: FPGAmixer_Architecture_Roadmap_arty_z7.md"
+   },
+   {
+    "path": "docs/archive/bugfix_2026-08-14_phase3-noise.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: bugfix_2026-08-14_phase3-noise.md"
+   },
+   {
+    "path": "docs/archive/handoff_codec_interface_timing.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: handoff_codec_interface_timing.md"
+   },
+   {
+    "path": "docs/archive/phase1_i2s_loopback.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: phase1_i2s_loopback.md"
+   },
+   {
+    "path": "docs/archive/phase2_i2s_pcm.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: phase2_i2s_pcm.md"
+   },
+   {
+    "path": "docs/archive/pmodi2s2_sch-2.pdf",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: pmodi2s2_sch-2.pdf"
+   },
+   {
+    "path": "docs/archive/project_status_2026-08-06.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: project_status_2026-08-06.md"
+   },
+   {
+    "path": "docs/archive/project_status_2026-08-07.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: project_status_2026-08-07.md"
+   },
+   {
+    "path": "docs/archive/reset_2026-08-07_phase3-debug.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: reset_2026-08-07_phase3-debug.md"
+   },
+   {
+    "path": "docs/archive/timing_2026-08-21_codec-oddr-constraints.md",
+    "role": "archive",
+    "state": "historical",
+    "about": "Arty Z7 era / datasheet: timing_2026-08-21_codec-oddr-constraints.md"
+   },
+   {
+    "path": "docs/before.wav",
+    "role": "data",
+    "state": "historical",
+    "about": "Test audio, before"
+   },
+   {
+    "path": "docs/buildhost_status_2026-09-21.md",
+    "role": "status",
+    "state": "historical",
+    "about": "The EDF build VM brought up"
+   },
+   {
+    "path": "docs/controller_support_status_2026-10-04.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Controller support F1-F9"
+   },
+   {
+    "path": "docs/dynamics_proposal_2026-11-22.md",
+    "role": "design",
+    "state": "current",
+    "about": "The dynamics pool (in progress)"
+   },
+   {
+    "path": "docs/edf/manifest-amd-edf-rel-v26.06.1.xml",
+    "role": "data",
+    "state": "current",
+    "about": "The pinned EDF release manifest"
+   },
+   {
+    "path": "docs/eq_proposal_2026-11-17.md",
+    "role": "design",
+    "state": "current",
+    "about": "The parametric EQ pool"
+   },
+   {
+    "path": "docs/gptp_spike_2026-09-24.md",
+    "role": "status",
+    "state": "historical",
+    "about": "gPTP bench spike: PASS, 3-4 ns RMS"
+   },
+   {
+    "path": "docs/handoff_2026-09-24_phase4_sd_boot.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Phase 4 SD-boot debugging hand-off"
+   },
+   {
+    "path": "docs/hardening_status_2026-10-10.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Hardening: null tests, findings H-F1...H-F8, p15e baseline"
+   },
+   {
+    "path": "docs/insert_architecture_proposal_2026-10-31.md",
+    "role": "design",
+    "state": "current",
+    "about": "Inserts: the router and the DSP pools (LF8)"
+   },
+   {
+    "path": "docs/inserts_controller_spec_2026-10-31.md",
+    "role": "reference",
+    "state": "current",
+    "about": "Inserts, for whoever builds a controller"
+   },
+   {
+    "path": "docs/library_foundation_proposal_2026-10-10.md",
+    "role": "design",
+    "state": "current",
+    "about": "The library foundation, decisions LF1-LF8"
+   },
+   {
+    "path": "docs/logs/fsbl-bitstream-fail_2026-09-24.log",
+    "role": "data",
+    "state": "historical",
+    "about": "FSBL log from the Phase 4 boot debugging"
+   },
+   {
+    "path": "docs/phase10_status_2026-09-29.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 10: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase11_status_2026-09-30.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 11: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase12_status_2026-10-04.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 12: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase13_status_2026-10-06.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 13: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase14_status_2026-10-08.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 14: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase15_status_2026-10-08.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 15: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase4_status_2026-09-22.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 4: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase4_status_2026-09-24.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 4: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase5_status_2026-09-25.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 5: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase6_status_2026-09-25.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 6: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase8_status_2026-09-25.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 8: plan, decisions and results"
+   },
+   {
+    "path": "docs/phase9_status_2026-09-26.md",
+    "role": "status",
+    "state": "historical",
+    "about": "Phase 9: plan, decisions and results"
+   },
+   {
+    "path": "docs/plans/plan_channel_sources_2026-10-06.md",
+    "role": "plan",
+    "state": "historical",
+    "about": "Plan: channel sources"
+   },
+   {
+    "path": "docs/plans/plan_snapshots_2026-10-06.md",
+    "role": "plan",
+    "state": "historical",
+    "about": "Plan: snapshots"
+   },
+   {
+    "path": "docs/plans/plan_virtual_groups_2026-10-06.md",
+    "role": "plan",
+    "state": "historical",
+    "about": "Plan: virtual groups"
+   },
+   {
+    "path": "docs/prompt_after_hardening_2026-10-17.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: after hardening 2026-10-17"
+   },
+   {
+    "path": "docs/prompt_channel_sources_2026-10-08.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: channel sources 2026-10-08"
+   },
+   {
+    "path": "docs/prompt_edf_buildhost_setup.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: edf buildhost setup"
+   },
+   {
+    "path": "docs/prompt_phase11_usb_host.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: phase11 usb host"
+   },
+   {
+    "path": "docs/prompt_phase12_channels_buses.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: phase12 channels buses"
+   },
+   {
+    "path": "docs/prompt_phase14_qol.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: phase14 qol"
+   },
+   {
+    "path": "docs/prompt_phase4_gptp_spike.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: phase4 gptp spike"
+   },
+   {
+    "path": "docs/prompt_phase4_sd_boot_debug.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: phase4 sd boot debug"
+   },
+   {
+    "path": "docs/prompt_phase8_ps_pl_audio_link.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: phase8 ps pl audio link"
+   },
+   {
+    "path": "docs/prompt_phase9_avb.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: phase9 avb"
+   },
+   {
+    "path": "docs/prompt_phase9_p95.md",
+    "role": "prompt",
+    "state": "historical",
+    "about": "Session opening prompt: phase9 p95"
+   },
+   {
+    "path": "docs/proposal_osc_aliases.md",
+    "role": "design",
+    "state": "current",
+    "about": "OSC aliases and linked parameters (not scheduled)"
+   },
+   {
+    "path": "docs/setup_edf_hyperv_vm.md",
+    "role": "setup",
+    "state": "current",
+    "about": "Setting up the EDF/Yocto build VM, and building an image"
+   },
+   {
+    "path": "docs/setup_petalinux_wsl2.md",
+    "role": "setup",
+    "state": "superseded",
+    "about": "PetaLinux on WSL2 (replaced by the EDF VM)"
+   },
+   {
+    "path": "docs/timecode_controller_spec_2026-11-18.md",
+    "role": "reference",
+    "state": "current",
+    "about": "Timecode, for whoever builds a controller"
+   },
+   {
+    "path": "docs/timecode_proposal_2026-11-18.md",
+    "role": "design",
+    "state": "current",
+    "about": "The LTC timecode readout"
+   }
+  ]
+ },
+ "open_items": {
+  "item": [
+   {
+    "id": "batch-test",
+    "kind": "bench",
+    "title": "The batch test: everything since p15e on the board, formally",
+    "ref": "docs/eq_proposal_2026-11-17.md",
+    "about": "Deliberately deferred: the T1 null-test gate for the multi-frame core, smoothing and inserts (lf2, lf8), the EQ bench (EQ proposal sec. 7.9) and the timecode bench (timecode proposal sec. 12.2). Until it runs, p15e stays the last formally benched baseline."
+   },
+   {
+    "id": "dynamics-step-c",
+    "kind": "work",
+    "title": "Dynamics step C: simulate, test and build the image",
+    "ref": "docs/dynamics_proposal_2026-11-22.md",
+    "about": "Router keys, pool 2 and the server are written (on main since PR #12) but never simulated or tested. Since it, three server tests fail on main (test_osc_mixer_server: Config.test_shape_matches_the_mocks_standard_profile, Metering.test_rate_is_clamped, Inserts.test_refusals_change_nothing_and_answer_only_the_requester; all pass on a85d1d7, just before). Next: those, the regressions, the Python tests (test_mixer_dyn and the others in sec. 11.3), mutants, a Vivado check, then an image."
+   },
+   {
+    "id": "t5-controller-checks",
+    "kind": "bench",
+    "title": "T5: the controller contract (F1-F9) checked on the board",
+    "ref": "docs/hardening_status_2026-10-10.md"
+   },
+   {
+    "id": "t6-boot-to-avb",
+    "kind": "bench",
+    "title": "T6: boot to working AVB with no manual steps (time it)",
+    "ref": "docs/hardening_status_2026-10-10.md"
+   },
+   {
+    "id": "h-f2",
+    "kind": "issue",
+    "title": "H-F2: the USB round trip is 61 ms",
+    "ref": "docs/hardening_status_2026-10-10.md"
+   },
+   {
+    "id": "h-f3",
+    "kind": "issue",
+    "title": "H-F3: the Mac sent no gPTP Sync for 48 min after a link drop (unexplained)",
+    "ref": "docs/hardening_status_2026-10-10.md"
+   },
+   {
+    "id": "clocking-review",
+    "kind": "issue",
+    "title": "Clocking review: a better source for the 12.288 MHz audio clock",
+    "ref": "docs/hardening_status_2026-10-10.md"
+   },
+   {
+    "id": "avb-loose-ends",
+    "kind": "bench",
+    "title": "AVB loose ends: two streams to one listener, P9.7 checks, P9.8 soak, a multi-hop soak (needs an AVB switch)",
+    "ref": "docs/FPGAmixer_Architecture_Roadmap.md"
+   },
+   {
+    "id": "delay-pool",
+    "kind": "backlog",
+    "title": "Delay pool, the last of Phase 7's DSP",
+    "ref": "docs/FPGAmixer_Architecture_Roadmap.md"
+   },
+   {
+    "id": "mute",
+    "kind": "backlog",
+    "title": "Mute",
+    "ref": "docs/FPGAmixer_Architecture_Roadmap.md"
+   },
+   {
+    "id": "spatial",
+    "kind": "backlog",
+    "title": "A spatial processor / binauralizer, as its own section of the mixer",
+    "ref": "docs/FPGAmixer_Architecture_Roadmap.md"
+   },
+   {
+    "id": "server-port",
+    "kind": "backlog",
+    "title": "Port the simpler server Python to C++ or Rust",
+    "ref": "docs/FPGAmixer_Architecture_Roadmap.md"
+   },
+   {
+    "id": "firmware-update",
+    "kind": "backlog",
+    "title": "Firmware updates from the board itself (a second SD partition with a fallback)",
+    "ref": "docs/FPGAmixer_Architecture_Roadmap.md"
+   },
+   {
+    "id": "docs-site",
+    "kind": "backlog",
+    "title": "A docs site for technicians and users; move historical docs into a history folder; a decisions log",
+    "ref": "docs/data/README.md"
+   },
+   {
+    "id": "osc-aliases",
+    "kind": "backlog",
+    "title": "OSC aliases and linked parameters (not scheduled)",
+    "ref": "docs/proposal_osc_aliases.md"
+   }
+  ]
+ }
+}

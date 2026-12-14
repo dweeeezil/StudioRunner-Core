@@ -1,116 +1,284 @@
-# FPGAmixer
+# StudioRunner Core
 
-FPGA-based digital matrix mixer on the Digilent Genesys ZU-3EG (Zynq
-UltraScale+ MPSoC), with a USB audio interface on its host port, USB to a
-computer and network audio (AVB) as
-interchangeable "front doors" into one PCM core, controlled from the
-StudioRunner macOS app over OSC, with every setting surviving a power cycle.
+StudioRunner Core is a digital mixer and audio router built on an FPGA: a Digilent Genesys ZU-3EG (an AMD Zynq UltraScale+ MPSoC). Audio arrives through interchangeable **front doors** (a USB audio interface plugged into the board, the board acting as a computer's USB audio interface, and AVB network audio), is mixed in the FPGA fabric on one clock, and leaves through any of them. The **StudioRunner** app on a Mac controls it over OSC, and every setting survives a power cut.
 
-See `docs/archive/FPGA Network Audio Device.md` for the original goals,
-`docs/FPGAmixer_Architecture_Roadmap.md` for the phased plan and where each
-phase stands, and `docs/architecture_modules.md` for how the blocks are
-allowed to connect.
+*FPGAmixer* is the project's codename. It's still the name of this folder, the RTL top level (`fpgamixer_top`), the Yocto layer (`meta-fpgamixer`), the board's services and the tools. The DSP blocks live in a separate repository, [HDL-DSP-Library](https://github.com/dweeeezil/HDL-DSP-Library), included here as the submodule `src/lib`.
 
-## What it does today (October 2026)
+The facts in this README (what works, the address map, images, what's open) come from a checked database in [`docs/data/`](docs/data/README.md), so tools can read them too.
+
+## What it does today
 
 ```
- 4 USB host in ─┐                                             ┌─ 4 USB host out
- 8 USB in  ─────┼─ input  → input  → bus    → bus    → output ─┼─ 8 USB out
- 8 AVB in  ─────┘  levels   matrix   levels   matrix   levels  └─ 8 AVB out
-               (20)      (20→20)   (20)     (20→20)   (20)
+             ┌──────────────────────────────── PL (FPGA fabric), one 12.288 MHz clock ─────────────────────────────┐
+ USB host ─┐ │          ┌──────────┐          ┌──────────┐          ┌──────────┐                                   │ ┌─ USB host
+ USB dev ──┼─┤ 20 I/O ─►│ 20 input │─ input ─►│  20 bus  │─ bus ───►│ 20 output│─► output ─► 20 I/O                │─┼─ USB dev
+ AVB ──────┘ │  ports   │ channels │  matrix  │ channels │  matrix  │ channels │   patch     ports                 │ └─ AVB
+             │  (patch) └──────────┘ 20 × 20  └──────────┘ 20 × 20  └──────────┘                                   │
+             │            each channel: insert point (pre-fader) → level → meter                                   │
+             │            insert router ⇄ DSP pools: gain · EQ · dynamics (32 slots each)                          │
+             └──────────────────────────────────▲──────────────────────────────────────────────────────────────────┘
+                                                │ register windows (AXI4-Lite)
+             PS (quad A53, Linux): OSC server ◄─┴─► parameter store, snapshots, meters, timecode ◄── OSC ──► StudioRunner app
 ```
 
-- **20 inputs, 20 buses, 20 outputs**, a level on every one of them, and two
-  20 × 20 crosspoint matrices (input → bus, bus → output). All of it runs in
-  the PL inside one audio frame on 11 DSP48E2s (Phase 12).
-- **Front doors:** a class-compliant USB audio interface on the Type-A port
-  (a MOTU M2, 2 × 2, on core channels 1–2; resampled to `mclk` in Linux;
-  Phase 11, replacing the Pmod I2S2 modules); the Mac sees the board as an
-  8 × 8 USB audio device (UAC2 gadget on the Type-C port); and as an AVB device
-  on Ethernet (gPTP on the PS GEM, AAF streams, AVDECC entity), 8 channels each
-  way. `mclk` is steered onto gPTP time, so the network disciplines the core's
-  own clock.
-- **Control:** an OSC server on the board (TCP 8000 with length-prefixed
-  framing, UDP 8001; Bonjour `_studiorunner._tcp`) implementing
-  `docs/FPGA Mixer OSC Standard.md`: zones `inputChannel`, `inputMatrix`,
-  `busChannel`, `busMatrix`, `outputChannel`, a config reply the app builds its
-  UI from, error replies, ping, and **live meters** on every input, bus and
-  output (peak meters in the PL, streamed over UDP; Phase 13). State is saved
-  crash-safely and restored at boot.
+- **20 inputs, 20 buses, 20 outputs.** An I/O patch picks which front-door port feeds each input and which output feeds each port. Two 20 × 20 crosspoint matrices (inputs → buses, buses → outputs), a level on every channel, peak meters on all 60, and click-free changes everywhere.
+- **Three front doors:**
+  - a USB audio interface on the board's Type-A port (a MOTU M2 today: the board's analog I/O);
+  - the board as an 8 × 8 USB audio device for a computer, on the Type-C port;
+  - AVB on Ethernet: gPTP, 8-channel AAF streams each way, and an AVDECC entity the Mac lists as an audio device.
+- **Inserts:** DSP processors sit in pools off to the side. Any slot can go on any input, bus or output, pre-fader, in any order and any number. Pools today: gain, an 8-band parametric EQ, and (in progress) dynamics.
+- **Control:** OSC over TCP and UDP, found by Bonjour. The app builds its whole UI from the mixer's own description of itself. There are snapshots, virtual groups, channel names and channel counts, meters streamed over UDP, and an LTC timecode readout from any input.
 
-Phase status, open items and what's next: the roadmap's table and §5. The
-newest status doc is `docs/phase11_status_2026-09-30.md` (USB host mode, built
-after Phases 12 and 13).
+### Status
+
+Every feature carries one status word, used the same way everywhere ([`docs/data/status.toml`](docs/data/status.toml)):
+
+- **Benched:** passed a formal test on the hardware.
+- **Works:** runs on the hardware and confirmed by the owner, but not formally tested yet.
+- **Built:** verified in simulation only.
+- **In progress:** code exists but is unfinished or unverified.
+- **Planned:** queued.
+- **Retired:** replaced.
+
+The last formally benched image is `p15e-hardening-20261026`. Everything since (the multi-frame core, smoothing, inserts, EQ, timecode) works on the board and waits for one batch test.
+
+<!-- facts:features:begin (generated by scripts/facts.py --write; edit docs/data/) -->
+| Feature | Status | Since | Evidence |
+|---|---|---|---|
+| Linux on the PS, booting from SD | **Benched** | 2026-09-24 | [phase4_status_2026-09-24.md](docs/phase4_status_2026-09-24.md) |
+| Live control over OSC (TCP + UDP), atomic register commits | **Benched** | 2026-09-25 | [phase5_status_2026-09-25.md](docs/phase5_status_2026-09-25.md) |
+| Every setting saved crash-safely and restored at boot | **Benched** | 2026-09-25 | [phase6_status_2026-09-25.md](docs/phase6_status_2026-09-25.md) |
+| USB device front door: the computer sees an 8 x 8 USB audio interface | **Benched** | 2026-09-26 | [phase8_status_2026-09-25.md](docs/phase8_status_2026-09-25.md) |
+| Time-shared 20 x 20 matrix core (DSP48E2 lanes) | **Benched** | 2026-09-26 | [phase9_status_2026-09-26.md](docs/phase9_status_2026-09-26.md) |
+| gPTP (802.1AS) on the PS Ethernet with hardware timestamps | **Benched** | 2026-09-26 | [gptp_spike_2026-09-24.md](docs/gptp_spike_2026-09-24.md) |
+| The audio clock (mclk) measured and steered onto gPTP time | **Benched** | 2026-09-27 | [phase9_status_2026-09-26.md](docs/phase9_status_2026-09-26.md) |
+| Levels on every input, bus and output; input matrix, 20 buses, bus matrix | **Benched** | 2026-10-06 | [phase12_status_2026-10-04.md](docs/phase12_status_2026-10-04.md) |
+| Peak meters on every input, bus and output, streamed over UDP | **Benched** | 2026-10-06 | [phase13_status_2026-10-06.md](docs/phase13_status_2026-10-06.md) |
+| USB host front door: a class-compliant interface (MOTU M2) on the Type-A port | **Benched** | 2026-10-07 | [phase11_status_2026-09-30.md](docs/phase11_status_2026-09-30.md) |
+| Snapshots: save, recall and undo whole mixer states on the board | **Benched** | 2026-10-08 | [phase14_status_2026-10-08.md](docs/phase14_status_2026-10-08.md) |
+| Virtual groups: linked channel parameters (and inserts) | **Benched** | 2026-10-08 | [phase14_status_2026-10-08.md](docs/phase14_status_2026-10-08.md) |
+| I/O patch (any port to any channel) and runtime channel counts | **Benched** | 2026-10-08 | [phase15_status_2026-10-08.md](docs/phase15_status_2026-10-08.md) |
+| AVB front door: 8 x 8 AAF streams, AVDECC entity, MSRP | **Benched** | 2026-10-17 | [hardening_status_2026-10-10.md](docs/hardening_status_2026-10-10.md) |
+| Hardening: bit-exact null tests, control stress, fixes H-F1 ... H-F8 | **Benched** | 2026-10-26 | [hardening_status_2026-10-10.md](docs/hardening_status_2026-10-10.md) |
+| The StudioRunner app's contract: config reply, errors, ordering, ping, Bonjour, TCP framing | **Works** | 2026-10-04 | [controller_support_status_2026-10-04.md](docs/controller_support_status_2026-10-04.md) |
+| Channel names | **Works** | 2026-10-08 | [phase14_status_2026-10-08.md](docs/phase14_status_2026-10-08.md) |
+| A core chain may span several frames (LF1) | **Works** | 2026-11-18 | [library_foundation_proposal_2026-10-10.md](docs/library_foundation_proposal_2026-10-10.md) |
+| Click-free coefficient changes (coef_smooth on every gain and matrix) | **Works** | 2026-11-18 | [library_foundation_proposal_2026-10-10.md](docs/library_foundation_proposal_2026-10-10.md) |
+| The HDL DSP library: block template, primitives, bit-exact models (submodule src/lib) | **Works** | 2026-11-18 | [library_foundation_proposal_2026-10-10.md](docs/library_foundation_proposal_2026-10-10.md) |
+| Inserts: DSP pools off to the side, any processor on any channel, pre-fader, in any order | **Works** | 2026-11-18 | [insert_architecture_proposal_2026-10-31.md](docs/insert_architecture_proposal_2026-10-31.md) |
+| LTC timecode readout from any input port | **Works** | 2026-11-22 | [timecode_proposal_2026-11-18.md](docs/timecode_proposal_2026-11-18.md) |
+| Parametric EQ: 8 bands (peak, shelves, high- and low-pass), state-variable filters | **Works** | 2026-12-14 | [eq_proposal_2026-11-17.md](docs/eq_proposal_2026-11-17.md) |
+| Gain pool (pool 0, the template block) | **Built** | 2026-10-31 | [insert_architecture_proposal_2026-10-31.md](docs/insert_architecture_proposal_2026-10-31.md) |
+| Dynamics: compressor, expander and gate with sidechain keys and linked detection | **In progress** | 2026-11-22 | [dynamics_proposal_2026-11-22.md](docs/dynamics_proposal_2026-11-22.md) |
+| Delay pool | **Planned** |  | [FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md) |
+| Mute | **Planned** |  | [FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md) |
+| Pmod I2S2 analog I/O (the first front door) | **Retired** | 2026-10-07 | [phase11_status_2026-09-30.md](docs/phase11_status_2026-09-30.md) |
+<!-- facts:features:end -->
+
+## Architecture
+
+The design rule is that every block talks to its neighbours only through a few contracts, so each phase adds blocks instead of rewiring old ones. The full rules, with every block and file, are in [`docs/architecture_modules.md`](docs/architecture_modules.md). There are four kinds of block:
+
+| Kind | What it is | Knows nothing about |
+|---|---|---|
+| **Front door** | gets audio in and out: USB host, USB device, AVB | the core, DSP, registers |
+| **PCM core block** | matrices, levels, the patch, the insert seams | where samples or coefficients come from |
+| **Control plane** | register windows, the OSC server, the parameter store | audio data, front-door protocols |
+| **Platform** | clocks, resets, the PS block design, pins | any block's internals |
+
+### Clocking
+
+The whole core runs on one audio clock, `mclk` = 12.288 MHz (256 cycles per 48 kHz frame), made by an MMCM from the board clock. On AVB builds `mclk` is **steered onto gPTP time**: the PL measures it against the PS's PTP hardware clock and nudges the MMCM's phase, so the network disciplines the core's own clock. A front door whose audio runs on some other clock bridges it *inside the front door*, so the core never sees a clock crossing:
+
+- USB device mode steers the host through the UAC2 feedback endpoint.
+- USB host mode resamples in Linux.
+- AVB needs nothing, since it's already on gPTP time.
+
+### Front doors
+
+Each front door reaches the core through a **PS-PL link**: an AMD Audio Formatter (DMA) and an ALSA card in Linux, and `pcm_link` in the PL presenting samples on `mclk`. The Linux half (gadget, bridge, AAF streams, resampler) runs as systemd services from the Yocto layer. The core sees 20 I/O ports:
+
+| Ports | Front door | Link | Connector |
+|---|---|---|---|
+| 0–3 | USB host (MOTU M2, 2 × 2, on 0–1) | link #3 | USB Type-A |
+| 4–11 | USB device (the Mac's 8 × 8 soundcard) | link #1 | USB Type-C |
+| 12–19 | AVB (8-channel AAF talker and listener) | link #2 | Gigabit Ethernet |
+
+New ports are only ever appended, so saved routing keeps its meaning. The Pmod I2S2 boards that were the first front door are retired; their RTL is in `src/archive/`.
+
+### The core
+
+`mixer_core` is a chain of blocks on a **stream contract**: one channel per clock beat, each channel once per frame, with fixed, stated timing and no back-pressure. The matrices and gain stages are **time-shared** DSP48E2s, which is how a 20 × 20 × 20 mixer fits in a few DSP slices. The chain is: input patch → input levels → input matrix → bus levels → bus matrix → output levels → output patch. All of it is 24-bit and saturating.
+
+Coefficients come in as whole banks that switch on a frame boundary, so no frame ever sees half an edit. A generic smoother (`coef_smooth`) sits between each bank and its block and glides every gain and crosspoint to its new value (τ = 5.3 ms) without either side knowing.
+
+### Inserts and DSP pools
+
+Each section of the core (inputs, buses, outputs) has a pre-fader **insert point**. The **insert router** closes those points and feeds the **pools**: one DSP block per processor type, 32 slots each, run as a stream like the core. A controller puts any slot on any channel, in any order. Inserts follow virtual groups, and the server refuses an insert when a pool is full. Every insert point delays its channel by a fixed 9 frames (0.19 ms) whether anything is inserted or not, so summed signals never comb-filter. Removing or reordering a processor fades through silence or identity, never a click. The pools are library blocks: each has a bit-exact Python model, an exact "identity" setting and its own register window ([`docs/insert_architecture_proposal_2026-10-31.md`](docs/insert_architecture_proposal_2026-10-31.md)).
+
+### Control plane
+
+- **In the PL:** every block has its own 4 KB register window with a self-describing header (ID, CONFIG, COMMIT, a counter). Software checks a window's ID before trusting it and never scans for windows.
+- **On the PS:** the OSC server (Python, for now) maps each **zone** (`inputChannel`, `inputMatrix`, `busChannel`, `busMatrix`, `outputChannel`, and one zone per pool) to a backend and its window. It owns the parameter model the app builds its UI from, saves state crash-safely, restores it at boot, and streams meters and timecode over UDP.
+- **The protocol:** [`docs/FPGA Mixer OSC Standard.md`](docs/FPGA%20Mixer%20OSC%20Standard.md). The zone list is in [`docs/data/zones.toml`](docs/data/zones.toml).
+
+### Address map
+
+<!-- facts:windows:begin (generated by scripts/facts.py --write; edit docs/data/) -->
+| Address | Size | Window | What | Status |
+|---|---|---|---|---|
+| `0x8000_0000` | 4 KB | `matrix` | input matrix (input -> bus since Phase 12) | Benched |
+| `0x8000_1000` | 4 KB | `linkstat` | PS-PL link #1 counters and FIFO watermarks | Benched |
+| `0x8000_2000` | 4 KB | `mclk` | mclk measured against the gPTP second | Benched |
+| `0x8000_3000` | 4 KB | `mclkctl` | mclk steering rate (MMCM fine phase shift) | Benched |
+| `0x8000_4000` | 4 KB | `linkstat2` | PS-PL link #2 (AVB) counters | Benched |
+| `0x8000_5000` | 4 KB | `busmatrix` | bus matrix (bus -> output) | Benched |
+| `0x8000_6000` | 4 KB | `inlevel` | input levels | Benched |
+| `0x8000_7000` | 4 KB | `buslevel` | bus levels | Benched |
+| `0x8000_8000` | 4 KB | `outlevel` | output levels | Benched |
+| `0x8000_9000` | 4 KB | `inmeter` | input peak meters (COMMIT = SNAP) | Benched |
+| `0x8000_A000` | 4 KB | `busmeter` | bus peak meters | Benched |
+| `0x8000_B000` | 4 KB | `outmeter` | output peak meters | Benched |
+| `0x8000_C000` | 4 KB | `linkstat3` | PS-PL link #3 (USB host) counters | Benched |
+| `0x8000_D000` | 4 KB | `inpatch` | input patch: each input channel's source port | Benched |
+| `0x8000_E000` | 4 KB | `outpatch` | output patch: each output channel's destination port | Benched |
+| `0x8000_F000` | 4 KB | `insert` | insert router tables (RETURN per channel, SOURCE per pool slot; rev 2 adds the dynamics KEY table, in progress) | Works |
+| `0x8001_0000` | 4 KB | `gainpool` | pool 0: gain, 32 slots | Built |
+| `0x8001_1000` | 4 KB | `timecode` | LTC decoder: source port select and the decoded time | Works |
+| `0x8001_2000` | 8 KB | `eqpool` | pool 1: EQ, 32 slots x 8 bands | Works |
+| `0x8001_4000` | 4 KB | `dynpool` | pool 2: dynamics, 32 slots (in progress) | In progress |
+| `0x8001_5000` | 4 KB | `dynmeter` | dynamics gain-reduction meters, one per slot (in progress) | In progress |
+| `0x8010_0000` | 64 KB | `formatter1` | AMD Audio Formatter #1, link #1 (USB device front door) | Benched |
+| `0x8011_0000` | 64 KB | `formatter2` | AMD Audio Formatter #2, link #2 (AVB front door) | Benched |
+| `0x8012_0000` | 64 KB | `formatter3` | AMD Audio Formatter #3, link #3 (USB host front door) | Benched |
+<!-- facts:windows:end -->
+
+## Images
+
+SD-card images are built on a Linux VM and kept in `build/sd/` (not in git). All 38 are listed with MD5s and their purpose in [`docs/data/images.toml`](docs/data/images.toml). The ones that matter now:
+
+<!-- facts:images:begin (generated by scripts/facts.py --write; edit docs/data/) -->
+| Image | State | Built | MD5 |
+|---|---|---|---|
+| `p15a-sources-20261008` | fallback | 2026-10-08 | `1179c83d` |
+| `p15e-hardening-20261026` | baseline | 2026-10-26 | `158f9344` |
+| `tc1-timecode-20261119` | on-board | 2026-11-19 | `8d114012` |
+<!-- facts:images:end -->
 
 ## Repo layout
 
 ```
-FPGAmixer/
-├── docs/                    roadmap, module contracts, OSC standard, one status doc per phase
-│   └── archive/             Arty-era reports, datasheets, per-phase notes
+├── README.md
+├── docs/
+│   ├── data/                the facts database (TOML) + facts.json; see its README
+│   ├── archive/             Arty Z7 era reports, datasheets
+│   └── plans/, edf/, logs/  plans, the pinned EDF manifest, a boot log
 ├── src/
-│   ├── rtl/                 synthesizable SystemVerilog (core, front doors, control plane, top)
-│   └── sim/                 testbenches, stream monitor, sim-only stubs
-├── constraints/             XDC (the board clock pin; scoped CDC constraints per module)
+│   ├── rtl/                 synthesizable SystemVerilog: top, core, front doors, control plane, insert router
+│   ├── sim/                 testbenches, stubs, reference generators
+│   ├── lib/                 submodule: HDL-DSP-Library (pool blocks, primitives, models, its own tests)
+│   └── archive/             retired RTL (the Pmod I2S front door)
+├── constraints/             XDC: the board clock, plus constraints scoped to each module
 ├── scripts/
-│   ├── create_project.tcl   regenerates the Vivado project and the PS block design
-│   ├── build.tcl            batch synthesis → bitstream → reports + XSA (methodology gate)
-│   ├── xsim_regress.ps1     every testbench in XSim (Windows)
-│   ├── sim.mk               the same testbenches in Icarus
-│   └── sync_buildhost.sh    copies yocto/ + tools/ to the EDF build VM
-├── tools/                   board software (Python, stdlib only): OSC server, parameter model and
-│                            store, register-window access (mixer_hw.py), AVB/gPTP helpers, bench
-│                            tools; their unit tests (test_*.py)
-├── yocto/meta-fpgamixer/    the Linux image layer: services, kernel fragments, device tree,
-│                            the USB/AVB bridges (C), the link card driver
-├── vivado_project/          (gitignored) generated by create_project.tcl
-└── build/                   (gitignored) reports, XSAs, SDTs, images (build/sd/*.wic.xz)
+│   ├── create_project.tcl   regenerates the Vivado project and PS block design (the address map lives here)
+│   ├── build.tcl            batch synthesis → bitstream → reports + XSA; fails on negative slack
+│   ├── xsim_regress.ps1     every testbench in XSim (Windows); sim.mk: the same in Icarus
+│   ├── mutate_sv.ps1, mutate_py.ps1, mutants/   mutation testing of RTL and Python
+│   ├── facts.py             checks docs/data and regenerates this README's tables
+│   └── sync_buildhost.sh    copies yocto/ + tools/ to the build VM
+├── tools/                   board software (Python, stdlib only): OSC server, parameter model and store,
+│                            register access (mixer_hw.py), meters, timecode, inserts, AVB/AVDECC; tests test_*.py
+└── yocto/meta-fpgamixer/    the Linux image layer: services, kernel patches, device tree, bridges (C), link driver
 ```
 
 ## Building
 
-**FPGA** (Vivado 2026.1 with the Digilent board files; board_part
-`digilentinc.com:gzu_3eg:part0:1.0`, device `xczu3eg-sfvc784-1-e`):
+**FPGA** (Vivado 2026.1 with the Digilent board files):
 
 ```
 vivado -mode batch -source scripts/create_project.tcl
 vivado -mode batch -source scripts/build.tcl -tclargs <tag>
 ```
 
-`create_project.tcl` builds the `current_phase` variant (`phase9`: PS, both
-links, media clock; the core is the same in every variant). `build.tcl` writes
-`build/<tag>_*.rpt` and `build/fpgamixer_<tag>.xsa` and fails on negative slack
-or a methodology critical warning. Then `sdtgen -xsa build/fpgamixer_<tag>.xsa
--dir build/sdt`.
+`build.tcl` writes `build/<tag>_*.rpt` and `build/fpgamixer_<tag>.xsa`. It fails on negative slack or a methodology critical warning. The device tree comes from `sdtgen -xsa build/fpgamixer_<tag>.xsa -dir build/sdt`. When Windows security blocks `sdtgen`, the EQ proposal §7.5 has the method for deriving it by hand.
 
-**Linux image** (EDF/Yocto on a build VM, `docs/setup_edf_hyperv_vm.md`): copy
-the SDT to the VM, `scripts/sync_buildhost.sh`, then `gen-machine-conf` (only
-when the hardware changed) and `bitbake edf-linux-disk-image xilinx-bootbin`.
-The status docs record each image (`build/sd/<name>.wic.xz` and its MD5).
+**Linux image** (AMD EDF / Yocto on a build VM; setup in [`docs/setup_edf_hyperv_vm.md`](docs/setup_edf_hyperv_vm.md)): copy the SDT to the VM, run `scripts/sync_buildhost.sh`, then `bitbake edf-linux-disk-image xilinx-bootbin` (`gen-machine-conf` only when the hardware changed). The bench login's password hash is kept only in the VM's `local.conf`, never in this public repo. The setup doc has the one-line command. Record each new image in `docs/data/images.toml`.
 
 ## Testing
 
 ```
-.\scripts\xsim_regress.ps1                 # all 20 testbenches (Windows, XSim)
-.\scripts\xsim_regress.ps1 core gain       # some, by name
+.\scripts\xsim_regress.ps1                 # every RTL testbench (Windows, XSim)
 make -f scripts/sim.mk all                 # the same in Icarus
 cd tools; python -m unittest               # the board software
+python scripts/facts.py                    # the facts database against the code
 ```
 
-The RTL testbenches are bit-exact against reference models and check timing to
-the cycle; new tests are mutation-tested. The register-window tests in
-`tools/test_mixer_hw.py` need Linux (run them on the build VM, whose Python
-matches the board's). On Windows, an XSim "child exe not found" is the tool
-being blocked (Defender), not a test failure: rerun.
+The RTL testbenches are bit-exact against reference models and check timing to the cycle. New tests are mutation-tested (`scripts/mutate_*.ps1`). The library has its own regression and runs each block on its synthesized netlist too (`src/lib/scripts/netsim.ps1`). The register-window tests in `tools/test_mixer_hw.py` need Linux: run them on the build VM, whose Python matches the board's. On Windows, an XSim "child exe not found" means the tool was blocked by Defender, not that a test failed: rerun it.
+
+## What's open
+
+<!-- facts:open:begin (generated by scripts/facts.py --write; edit docs/data/) -->
+**In progress**
+
+- Dynamics step C: simulate, test and build the image ([dynamics_proposal_2026-11-22.md](docs/dynamics_proposal_2026-11-22.md))
+
+**Tests still to run**
+
+- The batch test: everything since p15e on the board, formally ([eq_proposal_2026-11-17.md](docs/eq_proposal_2026-11-17.md))
+- T5: the controller contract (F1-F9) checked on the board ([hardening_status_2026-10-10.md](docs/hardening_status_2026-10-10.md))
+- T6: boot to working AVB with no manual steps (time it) ([hardening_status_2026-10-10.md](docs/hardening_status_2026-10-10.md))
+- AVB loose ends: two streams to one listener, P9.7 checks, P9.8 soak, a multi-hop soak (needs an AVB switch) ([FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md))
+
+**Known issues**
+
+- H-F2: the USB round trip is 61 ms ([hardening_status_2026-10-10.md](docs/hardening_status_2026-10-10.md))
+- H-F3: the Mac sent no gPTP Sync for 48 min after a link drop (unexplained) ([hardening_status_2026-10-10.md](docs/hardening_status_2026-10-10.md))
+- Clocking review: a better source for the 12.288 MHz audio clock ([hardening_status_2026-10-10.md](docs/hardening_status_2026-10-10.md))
+
+**Backlog**
+
+- Delay pool, the last of Phase 7's DSP ([FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md))
+- Mute ([FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md))
+- A spatial processor / binauralizer, as its own section of the mixer ([FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md))
+- Port the simpler server Python to C++ or Rust ([FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md))
+- Firmware updates from the board itself (a second SD partition with a fallback) ([FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md))
+- A docs site for technicians and users; move historical docs into a history folder; a decisions log ([README.md](docs/data/README.md))
+- OSC aliases and linked parameters (not scheduled) ([proposal_osc_aliases.md](docs/proposal_osc_aliases.md))
+<!-- facts:open:end -->
+
+## Documentation
+
+<!-- facts:docs:begin (generated by scripts/facts.py --write; edit docs/data/) -->
+**Reference**
+
+- [FPGA Mixer OSC Standard.md](docs/FPGA%20Mixer%20OSC%20Standard.md): The OSC protocol: zones, values, config, meters, inserts, snapshots, timecode
+- [FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md): The phased plan, key decisions, risks and next steps
+- [architecture_for_sound_designers.html](docs/architecture_for_sound_designers.html): The architecture explained for sound designers
+- [architecture_infographic.html](docs/architecture_infographic.html): Architecture infographic (network, PS/PL, DMA, clocks, inserts)
+- [architecture_modules.md](docs/architecture_modules.md): Module boundaries and contracts: front doors, PCM core, control plane, platform
+- [inserts_controller_spec_2026-10-31.md](docs/inserts_controller_spec_2026-10-31.md): Inserts, for whoever builds a controller
+- [timecode_controller_spec_2026-11-18.md](docs/timecode_controller_spec_2026-11-18.md): Timecode, for whoever builds a controller
+
+**Design (one per feature)**
+
+- [dynamics_proposal_2026-11-22.md](docs/dynamics_proposal_2026-11-22.md): The dynamics pool (in progress)
+- [eq_proposal_2026-11-17.md](docs/eq_proposal_2026-11-17.md): The parametric EQ pool
+- [insert_architecture_proposal_2026-10-31.md](docs/insert_architecture_proposal_2026-10-31.md): Inserts: the router and the DSP pools (LF8)
+- [library_foundation_proposal_2026-10-10.md](docs/library_foundation_proposal_2026-10-10.md): The library foundation, decisions LF1-LF8
+- [proposal_osc_aliases.md](docs/proposal_osc_aliases.md): OSC aliases and linked parameters (not scheduled)
+- [timecode_proposal_2026-11-18.md](docs/timecode_proposal_2026-11-18.md): The LTC timecode readout
+
+**Setup**
+
+- [setup_edf_hyperv_vm.md](docs/setup_edf_hyperv_vm.md): Setting up the EDF/Yocto build VM, and building an image
+
+Plus 49 historical or superseded files (phase status docs, session prompts, plans, the Arty-era archive), all listed in [docs.toml](docs/data/docs.toml).
+<!-- facts:docs:end -->
 
 ## Hardware
 
-- Genesys ZU-3EG (Zynq UltraScale+ MPSoC, `xczu3eg-sfvc784-1-e`)
-- A MOTU M2 (class-compliant USB audio, 2 × 2) on a Type-A port (PS USB1,
-  host mode): the board's analog I/O since Phase 11. The two Pmod I2S2
-  modules used before are gone; their RTL is in `src/archive/`
-- Gigabit Ethernet (TI DP83867 → RGMII → PS GEM0) with 1588 hardware
-  timestamping: gPTP and AVB
-- USB Type-C (PS USB0) in device mode: the Mac's 8 × 8 soundcard
-- Bench: a Mac on a direct cable (OWC Thunderbolt 4 10G adapter); the board
-  is `amd-edf.local` (IPv4 link-local + mDNS)
+- Digilent Genesys ZU-3EG (`xczu3eg-sfvc784-1-e`; board part `digilentinc.com:gzu_3eg:part0:1.0`)
+- A MOTU M2 (class-compliant USB audio, 2 × 2) on a Type-A port (PS USB1, host mode)
+- USB Type-C (PS USB0, device mode) to the Mac
+- Gigabit Ethernet (TI DP83867 → RGMII → PS GEM0) with IEEE 1588 hardware timestamps, for gPTP and AVB
+- On the bench: a Mac on a direct Ethernet cable and a USB-C cable, running the StudioRunner app

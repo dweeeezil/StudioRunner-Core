@@ -1,0 +1,38 @@
+# The insert pools: DSP processors off to the side of the mixer. A controller
+# inserts any slot on any input, bus or output, pre-fader, in any order
+# (docs/insert_architecture_proposal_2026-10-31.md). index: the router's pool
+# number. block: the library block (src/lib). window: windows.toml name.
+# dsps: DSP48E2s, from the block's out-of-context build.
+
+[[pool]]
+zone = "gain"
+index = 0
+block = "lib_template"
+library_path = "src/lib/template"
+window = "gainpool"
+slots = 32
+feature = "gain-pool"
+about = "a gain per slot; the template every pool block starts from"
+
+[[pool]]
+zone = "eq"
+index = 1
+block = "lib_svf_eq"
+library_path = "src/lib/blocks/svf_eq"
+window = "eqpool"
+slots = 32
+dsps = 28
+feature = "eq"
+about = "8 bands per slot (peak, low/high shelf, high/low-pass), TPT state-variable filters; type changes pass through flat"
+
+[[pool]]
+zone = "dyn"
+index = 2
+block = "lib_dynamics"
+library_path = "src/lib/blocks/dynamics"
+window = "dynpool"
+meter_window = "dynmeter"
+slots = 32
+dsps = 11
+feature = "dynamics"
+about = "compressor, expander or gate per slot; sidechain key from any input or bus; detectors linked through virtual groups"

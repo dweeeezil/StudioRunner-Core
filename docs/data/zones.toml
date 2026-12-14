@@ -1,0 +1,65 @@
+# The OSC zones: what a controller addresses as /<name>/<set|get>/<zone>/<index>/<module>
+# (docs/FPGA Mixer OSC Standard.md). Generated once from the server's own
+# model (tools/osc_mixer_server.py in simulator mode, 2026-12-14) and checked
+# against it by scripts/facts.py: zone names, kinds, sizes and module lists.
+# size: channels or slots; a matrix's is rows x cols.
+
+[system]
+settings = ["deviceName", "sampleRate", "inputCount", "busCount", "outputCount"]
+
+[[zone]]
+name = "inputChannel"
+kind = "channels"
+size = 20
+feature = "bus-layer"
+modules = ["level", "source", "inserts", "vgroup", "name"]
+
+[[zone]]
+name = "inputMatrix"
+kind = "matrix"
+size = "20x20"
+feature = "osc-control"
+modules = ["level"]
+
+[[zone]]
+name = "busChannel"
+kind = "channels"
+size = 20
+feature = "bus-layer"
+modules = ["level", "inserts", "vgroup", "name"]
+
+[[zone]]
+name = "busMatrix"
+kind = "matrix"
+size = "20x20"
+feature = "bus-layer"
+modules = ["level"]
+
+[[zone]]
+name = "outputChannel"
+kind = "channels"
+size = 20
+feature = "bus-layer"
+modules = ["level", "destination", "inserts", "vgroup", "name"]
+
+[[zone]]
+name = "gain"
+kind = "pool"
+size = 32
+feature = "gain-pool"
+modules = ["gain_level"]
+
+[[zone]]
+name = "eq"
+kind = "pool"
+size = 32
+feature = "eq"
+modules = ["eq_on", "eq_band1_on", "eq_band1_type", "eq_band1_freq", "eq_band1_gain", "eq_band1_q", "eq_band2_on", "eq_band2_type", "eq_band2_freq", "eq_band2_gain", "eq_band2_q", "eq_band3_on", "eq_band3_type", "eq_band3_freq", "eq_band3_gain", "eq_band3_q", "eq_band4_on", "eq_band4_type", "eq_band4_freq", "eq_band4_gain", "eq_band4_q", "eq_band5_on", "eq_band5_type", "eq_band5_freq", "eq_band5_gain", "eq_band5_q", "eq_band6_on", "eq_band6_type", "eq_band6_freq", "eq_band6_gain", "eq_band6_q", "eq_band7_on", "eq_band7_type", "eq_band7_freq", "eq_band7_gain", "eq_band7_q", "eq_band8_on", "eq_band8_type", "eq_band8_freq", "eq_band8_gain", "eq_band8_q"]
+
+[[zone]]
+name = "dyn"
+kind = "pool"
+size = 32
+feature = "dynamics"
+modules = ["dyn_on", "dyn_mode", "dyn_threshold", "dyn_ratio", "dyn_knee", "dyn_attack", "dyn_hold", "dyn_release", "dyn_range", "dyn_makeup", "dyn_key", "dyn_key_hpf"]
+

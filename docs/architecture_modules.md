@@ -180,7 +180,7 @@ Every tunable core block exposes its parameters as one flat **coefficient port**
 - Writes go to a shadow bank; COMMIT hands the whole bank to `mclk`. Since Phase 9 the shadow and two active banks are in RAM (`coef_bank_ram`): COMMIT copies the shadow into the idle bank and the block's side swaps at the next frame strobe (a toggle handshake), which satisfies §3. **A COMMIT contains exactly the writes completed before it:** while one is queued (issued during BUSY), further accesses wait until it launches, at most about a frame plus a copy. (Phase 5–8's `coef_bank_handoff` took the shadow as it was when a queued commit launched; see `phase9_status_2026-09-26.md` §5.4.)
 - A block's register binding is small: it instantiates `axil_coef_window` (AXI slave, header, WSTRB by read-modify-write, requests to a store) + `coef_bank_ram` and supplies an ID, a CONFIG word and the bank geometry (see `matrix_regs_axil.sv`). `coef_bank_handoff` remains the primitive for the reverse direction (status windows).
 
-**Address map** (`scripts/create_project.tcl`, `assign_bd_address`):
+**Address map** (`scripts/create_project.tcl`, `assign_bd_address`). The checked, machine-readable copy is `docs/data/windows.toml`: `scripts/facts.py` compares it with `create_project.tcl`, `mixer_hw.WINDOWS` and the RTL, so update it with this table.
 
 | Window | Block | Since |
 |---|---|---|
@@ -199,7 +199,12 @@ Every tunable core block exposes its parameters as one flat **coefficient port**
 | 0x8000_C000 | PS↔PL **link #3** status (`u_link3_stat`, read-only, ID `0x4C4B_5001`, the same binding as links #1/#2; on `ctrl_smc` M15 until Phase 15, now on **`ctrl_smc2`**, the second control SmartConnect cascaded from that master: same address and port); `phase9` builds | Phase 11 (H.3) |
 | 0x8000_D000 | input patch (`u_inpatch_regs`, `patch_regs_axil`, ID `0x5054_5001`, DIR 0; zone `inputChannel`, module `source`; `M_AXI_INPATCH`); every PS build, behind the second SmartConnect (BD: Phase 15 step 3) | Phase 15 |
 | 0x8000_E000 | output patch (`u_outpatch_regs`, DIR 1; zone `outputChannel`, module `destination`; `M_AXI_OUTPATCH`) | Phase 15 |
-| 0x8000_F000… | reserved: DSP blocks | — |
+| 0x8000_F000 | insert router tables (`u_insert_regs`, `insert_router_regs_axil`, ID `0x4952_5001`; rev 2 `0x4952_5002` adds the dynamics KEY table, in progress; `M_AXI_INSERT`, `ctrl_smc2`) | LF8 |
+| 0x8001_0000 | pool 0, gain (`u_gpool_regs`, library `lib_template_regs_axil`, ID `0x5450_5001`; zone `gain`; `M_AXI_GPOOL`) | LF8 |
+| 0x8001_1000 | timecode (`u_timecode_regs`, `timecode_regs_axil`, ID `0x5443_5001`; `M_AXI_TIMECODE`) | 2026-11-18 |
+| 0x8001_2000 (8 KB) | pool 1, EQ (`u_eqpool_regs`, library `lib_svf_eq_regs_axil`, ID `0x4551_5001`; zone `eq`; `M_AXI_EQPOOL`) | 2026-11-17 |
+| 0x8001_4000 | pool 2, dynamics (`u_dynpool_regs`, library `lib_dynamics_regs_axil`, ID `0x4459_5001`; zone `dyn`; `M_AXI_DYNPOOL`): **in progress** | 2026-11-22 |
+| 0x8001_5000 | dynamics gain-reduction meters (`u_dynmtr_regs`, `peak_regs_axil`, ID `0x504B_5001`; `M_AXI_DYNMTR`): **in progress** | 2026-11-22 |
 | 0x8010_0000 (64K) | AMD Audio Formatter #1 registers (`link_formatter`, card `FPGAmixerLink`): **driver-owned** (`xlnx_formatter_pcm`), not a self-describing window; software never maps it | Phase 8 |
 | 0x8011_0000 (64K) | AMD Audio Formatter #2 registers (`link2_formatter`, card `FPGAmixerLink2`): driver-owned, as #1; `phase9` builds | Phase 9 (P9.5) |
 | 0x8012_0000 (64K) | AMD Audio Formatter #3 registers (`link3_formatter`, card `FPGAmixerLink3`, the USB host front door): driver-owned, as #1; SmartConnect M14; `phase9` builds | Phase 11 (H.3) |

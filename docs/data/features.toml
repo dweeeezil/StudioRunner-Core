@@ -1,0 +1,286 @@
+# What the platform does, one entry per feature, with its status and the
+# evidence for it. status: a key of status.toml. since: the date the status
+# was reached. evidence: the doc with the results. image: the image
+# (images.toml) the status was reached on, only where the docs say which.
+# area: platform | frontdoor | core | dsp | control | tooling.
+
+[[feature]]
+id = "sd-boot"
+name = "Linux on the PS, booting from SD"
+area = "platform"
+phase = "4"
+status = "benched"
+since = 2026-09-24
+evidence = "docs/phase4_status_2026-09-24.md"
+
+[[feature]]
+id = "osc-control"
+name = "Live control over OSC (TCP + UDP), atomic register commits"
+area = "control"
+phase = "5"
+status = "benched"
+since = 2026-09-25
+evidence = "docs/phase5_status_2026-09-25.md"
+
+[[feature]]
+id = "persistence"
+name = "Every setting saved crash-safely and restored at boot"
+area = "control"
+phase = "6"
+status = "benched"
+since = 2026-09-25
+evidence = "docs/phase6_status_2026-09-25.md"
+image = "phase6-20260925"
+
+[[feature]]
+id = "usb-device"
+name = "USB device front door: the computer sees an 8 x 8 USB audio interface"
+area = "frontdoor"
+phase = "8"
+status = "benched"
+since = 2026-09-26
+evidence = "docs/phase8_status_2026-09-25.md"
+notes = "Clock-locked by steering the host through the UAC2 feedback endpoint. Bit-exact both ways in the hardening null tests (6 h)."
+
+[[feature]]
+id = "time-shared-core"
+name = "Time-shared 20 x 20 matrix core (DSP48E2 lanes)"
+area = "core"
+phase = "9 (P9.A)"
+status = "benched"
+since = 2026-09-26
+evidence = "docs/phase9_status_2026-09-26.md"
+image = "p9a6-core-20260926"
+
+[[feature]]
+id = "gptp"
+name = "gPTP (802.1AS) on the PS Ethernet with hardware timestamps"
+area = "platform"
+phase = "9 (P9.1)"
+status = "benched"
+since = 2026-09-26
+evidence = "docs/gptp_spike_2026-09-24.md"
+image = "p91-gptp-20260926"
+
+[[feature]]
+id = "media-clock"
+name = "The audio clock (mclk) measured and steered onto gPTP time"
+area = "platform"
+phase = "9 (P9.3, P9.4)"
+status = "benched"
+since = 2026-09-27
+evidence = "docs/phase9_status_2026-09-26.md"
+image = "p94b-steer-20260927"
+
+[[feature]]
+id = "avb"
+name = "AVB front door: 8 x 8 AAF streams, AVDECC entity, MSRP"
+area = "frontdoor"
+phase = "9, 10"
+status = "benched"
+since = 2026-10-17
+evidence = "docs/hardening_status_2026-10-10.md"
+image = "p15a-sources-20261008"
+notes = "The Mac lists the board as an AVB device (2026-09-30, phase10_status). Bit-exact both ways in the hardening null tests (6 h, 2026-10-17). Open loose ends: open_items.toml."
+
+[[feature]]
+id = "controller-support"
+name = "The StudioRunner app's contract: config reply, errors, ordering, ping, Bonjour, TCP framing"
+area = "control"
+phase = "controller support"
+status = "works"
+since = 2026-10-04
+evidence = "docs/controller_support_status_2026-10-04.md"
+image = "ctl1-controller-20261004"
+notes = "The app connects and drives the board; the F1-F9 checks on the board (T5) have not been run."
+
+[[feature]]
+id = "bus-layer"
+name = "Levels on every input, bus and output; input matrix, 20 buses, bus matrix"
+area = "core"
+phase = "12"
+status = "benched"
+since = 2026-10-06
+evidence = "docs/phase12_status_2026-10-04.md"
+image = "p12-buses-20261005"
+
+[[feature]]
+id = "metering"
+name = "Peak meters on every input, bus and output, streamed over UDP"
+area = "control"
+phase = "13"
+status = "benched"
+since = 2026-10-06
+evidence = "docs/phase13_status_2026-10-06.md"
+image = "p13-meters-20261006"
+
+[[feature]]
+id = "usb-host"
+name = "USB host front door: a class-compliant interface (MOTU M2) on the Type-A port"
+area = "frontdoor"
+phase = "11"
+status = "benched"
+since = 2026-10-07
+evidence = "docs/phase11_status_2026-09-30.md"
+image = "p11h3-usbhost-20261007"
+notes = "Resampled to mclk in Linux (libsamplerate + a ratio servo). Soak of several hours with no clicks."
+
+[[feature]]
+id = "snapshots"
+name = "Snapshots: save, recall and undo whole mixer states on the board"
+area = "control"
+phase = "14"
+status = "benched"
+since = 2026-10-08
+evidence = "docs/phase14_status_2026-10-08.md"
+image = "p14s-snapshots-20261008"
+
+[[feature]]
+id = "virtual-groups"
+name = "Virtual groups: linked channel parameters (and inserts)"
+area = "control"
+phase = "14"
+status = "benched"
+since = 2026-10-08
+evidence = "docs/phase14_status_2026-10-08.md"
+image = "p14g2-vgroups-20261008"
+
+[[feature]]
+id = "channel-names"
+name = "Channel names"
+area = "control"
+phase = "14"
+status = "works"
+since = 2026-10-08
+evidence = "docs/phase14_status_2026-10-08.md"
+image = "p15a-sources-20261008"
+
+[[feature]]
+id = "channel-sources"
+name = "I/O patch (any port to any channel) and runtime channel counts"
+area = "core"
+phase = "15"
+status = "benched"
+since = 2026-10-08
+evidence = "docs/phase15_status_2026-10-08.md"
+image = "p15a-sources-20261008"
+
+[[feature]]
+id = "hardening"
+name = "Hardening: bit-exact null tests, control stress, fixes H-F1 ... H-F8"
+area = "platform"
+phase = "hardening"
+status = "benched"
+since = 2026-10-26
+evidence = "docs/hardening_status_2026-10-10.md"
+image = "p15e-hardening-20261026"
+notes = "p15e is the last formally benched baseline (git tag p15e-baseline)."
+
+[[feature]]
+id = "multi-frame-core"
+name = "A core chain may span several frames (LF1)"
+area = "core"
+phase = "library foundation"
+status = "works"
+since = 2026-11-18
+evidence = "docs/library_foundation_proposal_2026-10-10.md"
+image = "eq2-eqfix-20261118"
+
+[[feature]]
+id = "smoothing"
+name = "Click-free coefficient changes (coef_smooth on every gain and matrix)"
+area = "core"
+phase = "library foundation (LF2, LF3)"
+status = "works"
+since = 2026-11-18
+evidence = "docs/library_foundation_proposal_2026-10-10.md"
+image = "eq2-eqfix-20261118"
+
+[[feature]]
+id = "dsp-library"
+name = "The HDL DSP library: block template, primitives, bit-exact models (submodule src/lib)"
+area = "tooling"
+phase = "library foundation (LF5)"
+status = "works"
+since = 2026-11-18
+evidence = "docs/library_foundation_proposal_2026-10-10.md"
+
+[[feature]]
+id = "inserts"
+name = "Inserts: DSP pools off to the side, any processor on any channel, pre-fader, in any order"
+area = "dsp"
+phase = "library foundation (LF8)"
+status = "works"
+since = 2026-11-18
+evidence = "docs/insert_architecture_proposal_2026-10-31.md"
+image = "eq2-eqfix-20261118"
+notes = "Exercised on the board through EQ inserts."
+
+[[feature]]
+id = "gain-pool"
+name = "Gain pool (pool 0, the template block)"
+area = "dsp"
+phase = "library foundation (LF8)"
+status = "built"
+since = 2026-10-31
+evidence = "docs/insert_architecture_proposal_2026-10-31.md"
+image = "lf8-inserts-20261101"
+notes = "In every image since eq2, but not used on its own on the board."
+
+[[feature]]
+id = "eq"
+name = "Parametric EQ: 8 bands (peak, shelves, high- and low-pass), state-variable filters"
+area = "dsp"
+phase = "7"
+status = "works"
+since = 2026-12-14
+evidence = "docs/eq_proposal_2026-11-17.md"
+image = "eq2-eqfix-20261118"
+notes = "Works end to end from the StudioRunner app (2026-12-14). The formal bench is deferred to a batch test (proposal sec. 7.9)."
+
+[[feature]]
+id = "timecode"
+name = "LTC timecode readout from any input port"
+area = "control"
+phase = "timecode"
+status = "works"
+since = 2026-11-22
+evidence = "docs/timecode_proposal_2026-11-18.md"
+image = "tc1-timecode-20261119"
+notes = "The formal bench (proposal sec. 12.2) is deferred to the batch test."
+
+[[feature]]
+id = "dynamics"
+name = "Dynamics: compressor, expander and gate with sidechain keys and linked detection"
+area = "dsp"
+phase = "7"
+status = "wip"
+since = 2026-11-22
+evidence = "docs/dynamics_proposal_2026-11-22.md"
+notes = "Steps A (the model) and B (lib_dynamics, bit-exact in simulation and on the netlist) are built. Step C (router keys, pool 2, the server) is code that has never been simulated or tested."
+
+[[feature]]
+id = "delay"
+name = "Delay pool"
+area = "dsp"
+phase = "7"
+status = "planned"
+evidence = "docs/FPGAmixer_Architecture_Roadmap.md"
+
+[[feature]]
+id = "mute"
+name = "Mute"
+area = "core"
+phase = "7"
+status = "planned"
+evidence = "docs/FPGAmixer_Architecture_Roadmap.md"
+
+[[feature]]
+id = "pmod-i2s"
+name = "Pmod I2S2 analog I/O (the first front door)"
+area = "frontdoor"
+phase = "1-3, 3.5"
+status = "retired"
+since = 2026-10-07
+evidence = "docs/phase11_status_2026-09-30.md"
+notes = "Replaced by the USB host front door; the RTL is in src/archive/."

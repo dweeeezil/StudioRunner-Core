@@ -1,0 +1,95 @@
+# What is open. kind: bench (a test still to run) | issue (a known problem or
+# an unexplained finding) | work (unfinished work in progress) | backlog
+# (queued or wanted, not started). ref: where it is described.
+
+[[item]]
+id = "batch-test"
+kind = "bench"
+title = "The batch test: everything since p15e on the board, formally"
+ref = "docs/eq_proposal_2026-11-17.md"
+about = "Deliberately deferred: the T1 null-test gate for the multi-frame core, smoothing and inserts (lf2, lf8), the EQ bench (EQ proposal sec. 7.9) and the timecode bench (timecode proposal sec. 12.2). Until it runs, p15e stays the last formally benched baseline."
+
+[[item]]
+id = "dynamics-step-c"
+kind = "work"
+title = "Dynamics step C: simulate, test and build the image"
+ref = "docs/dynamics_proposal_2026-11-22.md"
+about = "Router keys, pool 2 and the server are written (on main since PR #12) but never simulated or tested. Since it, three server tests fail on main (test_osc_mixer_server: Config.test_shape_matches_the_mocks_standard_profile, Metering.test_rate_is_clamped, Inserts.test_refusals_change_nothing_and_answer_only_the_requester; all pass on a85d1d7, just before). Next: those, the regressions, the Python tests (test_mixer_dyn and the others in sec. 11.3), mutants, a Vivado check, then an image."
+
+[[item]]
+id = "t5-controller-checks"
+kind = "bench"
+title = "T5: the controller contract (F1-F9) checked on the board"
+ref = "docs/hardening_status_2026-10-10.md"
+
+[[item]]
+id = "t6-boot-to-avb"
+kind = "bench"
+title = "T6: boot to working AVB with no manual steps (time it)"
+ref = "docs/hardening_status_2026-10-10.md"
+
+[[item]]
+id = "h-f2"
+kind = "issue"
+title = "H-F2: the USB round trip is 61 ms"
+ref = "docs/hardening_status_2026-10-10.md"
+
+[[item]]
+id = "h-f3"
+kind = "issue"
+title = "H-F3: the Mac sent no gPTP Sync for 48 min after a link drop (unexplained)"
+ref = "docs/hardening_status_2026-10-10.md"
+
+[[item]]
+id = "clocking-review"
+kind = "issue"
+title = "Clocking review: a better source for the 12.288 MHz audio clock"
+ref = "docs/hardening_status_2026-10-10.md"
+
+[[item]]
+id = "avb-loose-ends"
+kind = "bench"
+title = "AVB loose ends: two streams to one listener, P9.7 checks, P9.8 soak, a multi-hop soak (needs an AVB switch)"
+ref = "docs/FPGAmixer_Architecture_Roadmap.md"
+
+[[item]]
+id = "delay-pool"
+kind = "backlog"
+title = "Delay pool, the last of Phase 7's DSP"
+ref = "docs/FPGAmixer_Architecture_Roadmap.md"
+
+[[item]]
+id = "mute"
+kind = "backlog"
+title = "Mute"
+ref = "docs/FPGAmixer_Architecture_Roadmap.md"
+
+[[item]]
+id = "spatial"
+kind = "backlog"
+title = "A spatial processor / binauralizer, as its own section of the mixer"
+ref = "docs/FPGAmixer_Architecture_Roadmap.md"
+
+[[item]]
+id = "server-port"
+kind = "backlog"
+title = "Port the simpler server Python to C++ or Rust"
+ref = "docs/FPGAmixer_Architecture_Roadmap.md"
+
+[[item]]
+id = "firmware-update"
+kind = "backlog"
+title = "Firmware updates from the board itself (a second SD partition with a fallback)"
+ref = "docs/FPGAmixer_Architecture_Roadmap.md"
+
+[[item]]
+id = "docs-site"
+kind = "backlog"
+title = "A docs site for technicians and users; move historical docs into a history folder; a decisions log"
+ref = "docs/data/README.md"
+
+[[item]]
+id = "osc-aliases"
+kind = "backlog"
+title = "OSC aliases and linked parameters (not scheduled)"
+ref = "docs/proposal_osc_aliases.md"

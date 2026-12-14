@@ -1,0 +1,33 @@
+# The status words. Every status in docs/data/*.toml is one of these keys,
+# in this order of confidence (best first). Never describe something with a
+# better word than its evidence supports.
+
+[[status]]
+key = "benched"
+label = "Benched"
+meaning = "Passed a formal test on the hardware (a bench check, null test or soak with recorded results)."
+
+[[status]]
+key = "works"
+label = "Works"
+meaning = "Runs on the hardware and the owner confirms it works, but no formal bench test has been run yet."
+
+[[status]]
+key = "built"
+label = "Built"
+meaning = "Built and verified in simulation (and, for RTL, through Vivado), but not yet run on the hardware."
+
+[[status]]
+key = "wip"
+label = "In progress"
+meaning = "Code exists but is unfinished or unverified."
+
+[[status]]
+key = "planned"
+label = "Planned"
+meaning = "Decided or queued; nothing built."
+
+[[status]]
+key = "retired"
+label = "Retired"
+meaning = "Was built and used, then removed or replaced."

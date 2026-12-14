@@ -1,0 +1,301 @@
+# The PL's register windows, as the PS sees them (M_AXI_HPM0_LPD).
+# Checked by scripts/facts.py against scripts/create_project.tcl (every
+# address and size), tools/mixer_hw.py WINDOWS (name, address, class, ID)
+# and each RTL binding's ID_VALUE.
+#
+# kind: coef = axil_coef_window (a coefficient bank, COMMIT lands on a frame
+#       boundary); stat = axil_stat_window (read-only snapshots);
+#       reg = axil_reg_window (plain read/write words on the AXI clock);
+#       driver = driver-owned device, no self-describing header.
+# ids: the IDs software accepts at 0x000 (first = what the hardware has today).
+# feature: features.toml id. Every window with a header starts with
+# ID, CONFIG, CTRL (COMMIT), COUNT; see docs/architecture_modules.md sec. 4.1.
+
+[[window]]
+name = "matrix"
+base = 0x8000_0000
+size = 0x1000
+kind = "coef"
+ids = [0x4D58_5001]
+rtl = "src/rtl/matrix_regs_axil.sv"
+instance = "u_regs"
+python = "MatrixHW"
+zone = "inputMatrix"
+feature = "osc-control"
+about = "input matrix (input -> bus since Phase 12)"
+
+[[window]]
+name = "linkstat"
+base = 0x8000_1000
+size = 0x1000
+kind = "stat"
+ids = [0x4C4B_5001]
+rtl = "src/rtl/pcm_link_stat_regs.sv"
+instance = "u_link_stat"
+python = "LinkStatHW"
+feature = "usb-device"
+about = "PS-PL link #1 counters and FIFO watermarks"
+
+[[window]]
+name = "mclk"
+base = 0x8000_2000
+size = 0x1000
+kind = "stat"
+ids = [0x4D43_5001]
+rtl = "src/rtl/media_clock_stat_regs.sv"
+instance = "u_mclk_stat"
+python = "MediaClockHW"
+feature = "media-clock"
+about = "mclk measured against the gPTP second"
+
+[[window]]
+name = "mclkctl"
+base = 0x8000_3000
+size = 0x1000
+kind = "reg"
+ids = [0x4D53_5001]
+rtl = "src/rtl/media_clock_ctrl_regs.sv"
+instance = "u_mclk_ctrl"
+python = "MediaClockSteerHW"
+feature = "media-clock"
+about = "mclk steering rate (MMCM fine phase shift)"
+
+[[window]]
+name = "linkstat2"
+base = 0x8000_4000
+size = 0x1000
+kind = "stat"
+ids = [0x4C4B_5001]
+rtl = "src/rtl/pcm_link_stat_regs.sv"
+instance = "u_link2_stat"
+python = "LinkStatHW"
+feature = "avb"
+about = "PS-PL link #2 (AVB) counters"
+
+[[window]]
+name = "busmatrix"
+base = 0x8000_5000
+size = 0x1000
+kind = "coef"
+ids = [0x4D58_5001]
+rtl = "src/rtl/matrix_regs_axil.sv"
+instance = "u_busmx_regs"
+python = "MatrixHW"
+zone = "busMatrix"
+feature = "bus-layer"
+about = "bus matrix (bus -> output)"
+
+[[window]]
+name = "inlevel"
+base = 0x8000_6000
+size = 0x1000
+kind = "coef"
+ids = [0x474E_5001]
+rtl = "src/rtl/gain_regs_axil.sv"
+instance = "u_inlvl_regs"
+python = "InputLevelHW"
+zone = "inputChannel"
+feature = "bus-layer"
+about = "input levels"
+
+[[window]]
+name = "buslevel"
+base = 0x8000_7000
+size = 0x1000
+kind = "coef"
+ids = [0x474E_5001]
+rtl = "src/rtl/gain_regs_axil.sv"
+instance = "u_buslvl_regs"
+python = "BusLevelHW"
+zone = "busChannel"
+feature = "bus-layer"
+about = "bus levels"
+
+[[window]]
+name = "outlevel"
+base = 0x8000_8000
+size = 0x1000
+kind = "coef"
+ids = [0x474E_5001]
+rtl = "src/rtl/gain_regs_axil.sv"
+instance = "u_outlvl_regs"
+python = "OutputLevelHW"
+zone = "outputChannel"
+feature = "bus-layer"
+about = "output levels"
+
+[[window]]
+name = "inmeter"
+base = 0x8000_9000
+size = 0x1000
+kind = "coef"
+ids = [0x504B_5001]
+rtl = "src/rtl/peak_regs_axil.sv"
+instance = "u_inmtr_regs"
+python = "InputMeterHW"
+feature = "metering"
+about = "input peak meters (COMMIT = SNAP)"
+
+[[window]]
+name = "busmeter"
+base = 0x8000_A000
+size = 0x1000
+kind = "coef"
+ids = [0x504B_5001]
+rtl = "src/rtl/peak_regs_axil.sv"
+instance = "u_busmtr_regs"
+python = "BusMeterHW"
+feature = "metering"
+about = "bus peak meters"
+
+[[window]]
+name = "outmeter"
+base = 0x8000_B000
+size = 0x1000
+kind = "coef"
+ids = [0x504B_5001]
+rtl = "src/rtl/peak_regs_axil.sv"
+instance = "u_outmtr_regs"
+python = "OutputMeterHW"
+feature = "metering"
+about = "output peak meters"
+
+[[window]]
+name = "linkstat3"
+base = 0x8000_C000
+size = 0x1000
+kind = "stat"
+ids = [0x4C4B_5001]
+rtl = "src/rtl/pcm_link_stat_regs.sv"
+instance = "u_link3_stat"
+python = "LinkStatHW"
+feature = "usb-host"
+about = "PS-PL link #3 (USB host) counters"
+
+[[window]]
+name = "inpatch"
+base = 0x8000_D000
+size = 0x1000
+kind = "coef"
+ids = [0x5054_5001]
+rtl = "src/rtl/patch_regs_axil.sv"
+instance = "u_inpatch_regs"
+python = "InputPatchHW"
+zone = "inputChannel"
+feature = "channel-sources"
+about = "input patch: each input channel's source port"
+
+[[window]]
+name = "outpatch"
+base = 0x8000_E000
+size = 0x1000
+kind = "coef"
+ids = [0x5054_5001]
+rtl = "src/rtl/patch_regs_axil.sv"
+instance = "u_outpatch_regs"
+python = "OutputPatchHW"
+zone = "outputChannel"
+feature = "channel-sources"
+about = "output patch: each output channel's destination port"
+
+[[window]]
+name = "insert"
+base = 0x8000_F000
+size = 0x1000
+kind = "coef"
+ids = [0x4952_5001, 0x4952_5002]
+rtl = "src/rtl/insert_router_regs_axil.sv"
+instance = "u_insert_regs"
+python = "InsertRouterHW"
+feature = "inserts"
+about = "insert router tables (RETURN per channel, SOURCE per pool slot; rev 2 adds the dynamics KEY table, in progress)"
+
+[[window]]
+name = "gainpool"
+base = 0x8001_0000
+size = 0x1000
+kind = "coef"
+ids = [0x5450_5001]
+rtl = "src/lib/template/lib_template_regs_axil.sv"
+instance = "u_gpool_regs"
+python = "GainPoolHW"
+zone = "gain"
+feature = "gain-pool"
+about = "pool 0: gain, 32 slots"
+
+[[window]]
+name = "timecode"
+base = 0x8001_1000
+size = 0x1000
+kind = "reg"
+ids = [0x5443_5001]
+rtl = "src/rtl/timecode_regs_axil.sv"
+instance = "u_timecode_regs"
+python = "TimecodeHW"
+feature = "timecode"
+about = "LTC decoder: source port select and the decoded time"
+
+[[window]]
+name = "eqpool"
+base = 0x8001_2000
+size = 0x2000
+kind = "coef"
+ids = [0x4551_5001]
+rtl = "src/lib/blocks/svf_eq/lib_svf_eq_regs_axil.sv"
+instance = "u_eqpool_regs"
+python = "EqPoolHW"
+zone = "eq"
+feature = "eq"
+about = "pool 1: EQ, 32 slots x 8 bands"
+
+[[window]]
+name = "dynpool"
+base = 0x8001_4000
+size = 0x1000
+kind = "coef"
+ids = [0x4459_5001]
+rtl = "src/lib/blocks/dynamics/lib_dynamics_regs_axil.sv"
+instance = "u_dynpool_regs"
+python = "DynPoolHW"
+zone = "dyn"
+feature = "dynamics"
+about = "pool 2: dynamics, 32 slots (in progress)"
+
+[[window]]
+name = "dynmeter"
+base = 0x8001_5000
+size = 0x1000
+kind = "coef"
+ids = [0x504B_5001]
+rtl = "src/rtl/peak_regs_axil.sv"
+instance = "u_dynmtr_regs"
+python = "DynMeterHW"
+feature = "dynamics"
+about = "dynamics gain-reduction meters, one per slot (in progress)"
+
+[[window]]
+name = "formatter1"
+base = 0x8010_0000
+size = 0x10000
+kind = "driver"
+driver = "xlnx_formatter_pcm (ALSA card FPGAmixerLink)"
+feature = "usb-device"
+about = "AMD Audio Formatter #1, link #1 (USB device front door)"
+
+[[window]]
+name = "formatter2"
+base = 0x8011_0000
+size = 0x10000
+kind = "driver"
+driver = "xlnx_formatter_pcm (ALSA card FPGAmixerLink2)"
+feature = "avb"
+about = "AMD Audio Formatter #2, link #2 (AVB front door)"
+
+[[window]]
+name = "formatter3"
+base = 0x8012_0000
+size = 0x10000
+kind = "driver"
+driver = "xlnx_formatter_pcm (ALSA card FPGAmixerLink3)"
+feature = "usb-host"
+about = "AMD Audio Formatter #3, link #3 (USB host front door)"

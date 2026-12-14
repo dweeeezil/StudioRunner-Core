@@ -1,0 +1,309 @@
+# The SD-card images built so far (build/sd/<name>.wic.xz; build/ is not in git).
+# state: on-board (the last image recorded on the bench board), baseline (the
+# last formally benched), fallback, superseded, not-flashed, failed, withdrawn.
+# md5: of the .wic.xz; scripts/facts.py --md5 checks it where the file exists.
+# doc: where the image's build and checks are recorded.
+
+[[image]]
+name = "phase6-20260925"
+date = 2026-09-25
+state = "superseded"
+md5 = "c3ef84544a09548ad80192483018e77f"
+doc = "docs/phase6_status_2026-09-25.md"
+purpose = "Phase 6: parameter persistence"
+
+[[image]]
+name = "p8-usb-20260925"
+date = 2026-09-25
+state = "superseded"
+md5 = "b3604ac9ccbf5a1678848f567381bc2a"
+doc = "docs/phase8_status_2026-09-25.md"
+purpose = "Phase 8: first UAC2 gadget (USB device mode)"
+
+[[image]]
+name = "p8-usb-20260926"
+date = 2026-09-26
+state = "superseded"
+md5 = "fef80c617cc91b8836cafd0cbf6806c3"
+doc = "docs/phase8_status_2026-09-25.md"
+purpose = "Phase 8: USB gadget fixes"
+
+[[image]]
+name = "p8-link-20260926"
+date = 2026-09-26
+state = "superseded"
+md5 = "7ef7a02682d4aabe1dc16c57f41f0ded"
+doc = "docs/phase8_status_2026-09-25.md"
+purpose = "Phase 8: PS-PL link #1 and its ALSA card"
+
+[[image]]
+name = "p8-bridge-20260926"
+date = 2026-09-26
+state = "superseded"
+md5 = "4a6e35e876c4ac32a164acf1b8b93bdc"
+doc = "docs/phase8_status_2026-09-25.md"
+purpose = "Phase 8: USB <-> link bridge with the pitch servo"
+
+[[image]]
+name = "p8-1dev-20260926"
+date = 2026-09-26
+state = "superseded"
+md5 = "fd8f5ed3f7587a84c20711accbaba123"
+doc = "docs/phase8_status_2026-09-25.md"
+purpose = "Phase 8: one 8 x 8 USB device (f_uac2 single clock source)"
+
+[[image]]
+name = "p9a6-core-20260926"
+date = 2026-09-26
+state = "superseded"
+md5 = "f861eeaa9d0a8ff57aa732bccdb5cfdb"
+doc = "docs/phase9_status_2026-09-26.md"
+purpose = "Phase 9 P9.A: time-shared 20 x 20 core"
+
+[[image]]
+name = "p91-gptp-20260926"
+date = 2026-09-26
+state = "superseded"
+md5 = "2a5b89f2e689402ca836c7835e164724"
+doc = "docs/phase9_status_2026-09-26.md"
+purpose = "Phase 9 P9.1: gPTP at boot"
+
+[[image]]
+name = "p93-mclk-20260926"
+date = 2026-09-26
+state = "superseded"
+md5 = "33828acc79c9332bcfbf0462aee2c6f2"
+doc = "docs/phase9_status_2026-09-26.md"
+purpose = "Phase 9 P9.3: mclk measured against gPTP"
+
+[[image]]
+name = "p94a-retune-20260927"
+date = 2026-09-27
+state = "superseded"
+md5 = "57f99068b9ec103cb0fae5027607f96d"
+doc = "docs/phase9_status_2026-09-26.md"
+purpose = "Phase 9 P9.4a: MMCM retune"
+
+[[image]]
+name = "p94b-steer-20260927"
+date = 2026-09-27
+state = "superseded"
+md5 = "842f6651853d77c523fafa9f3ca18ab3"
+doc = "docs/phase9_status_2026-09-26.md"
+purpose = "Phase 9 P9.4b: mclk steered onto gPTP"
+
+[[image]]
+name = "p95-link2-20260927"
+date = 2026-09-27
+state = "superseded"
+md5 = "a2977a6799b2dcece4c64dfe65bc71e5"
+doc = "docs/phase9_status_2026-09-26.md"
+purpose = "Phase 9 P9.5: second PS-PL link"
+
+[[image]]
+name = "p96-avb-20260928"
+date = 2026-09-28
+state = "superseded"
+md5 = "c54a318fef2e5b2a7bff0f1aaaace331"
+doc = "docs/phase9_status_2026-09-26.md"
+purpose = "Phase 9 P9.6: AVB streams (AAF, CBS)"
+
+[[image]]
+name = "p97-bridge-20260928"
+date = 2026-09-28
+state = "superseded"
+md5 = "3684b5a5db49fa6621f814f875bb0151"
+doc = "docs/phase9_status_2026-09-26.md"
+purpose = "Phase 9 P9.7: AVB <-> link bridge"
+
+[[image]]
+name = "p10-avdecc-20260929"
+date = 2026-09-29
+state = "superseded"
+md5 = "4a4b5c2ab6fb109aecf407db6d589b64"
+doc = "docs/phase10_status_2026-09-29.md"
+purpose = "Phase 10: AVDECC entity and MSRP"
+
+[[image]]
+name = "p10b-ptpfix-20260930"
+date = 2026-09-30
+state = "superseded"
+md5 = "910bcc262a6b0559cc86f2eea11a02a5"
+doc = "docs/phase10_status_2026-09-29.md"
+purpose = "Phase 10: gPTP fix"
+
+[[image]]
+name = "p10c-bridgefix-20260930"
+date = 2026-09-30
+state = "superseded"
+md5 = "443ace666b85395cf4750cd805ccfb75"
+doc = "docs/phase10_status_2026-09-29.md"
+purpose = "Phase 10: bridge fix"
+
+[[image]]
+name = "p10d-clockfix-20260930"
+date = 2026-09-30
+state = "superseded"
+md5 = "885f90c25aa5d19842374768a412d849"
+doc = "docs/phase10_status_2026-09-29.md"
+purpose = "Phase 10: clock fix"
+
+[[image]]
+name = "p10e-names-20260930"
+date = 2026-09-30
+state = "superseded"
+md5 = "bf1e5cc4b3c27660e07745a425345bb7"
+doc = "docs/phase10_status_2026-09-29.md"
+purpose = "Phase 10: device names"
+
+[[image]]
+name = "ctl1-controller-20261004"
+date = 2026-10-04
+state = "superseded"
+md5 = "f8f37f53b1f22910c1b471add8c2af90"
+doc = "docs/controller_support_status_2026-10-04.md"
+purpose = "Controller support: the StudioRunner app connects"
+
+[[image]]
+name = "p12-buses-20261005"
+date = 2026-10-05
+state = "superseded"
+md5 = "ea844f489080fb0238f72743d0333844"
+doc = "docs/phase12_status_2026-10-04.md"
+purpose = "Phase 12: levels and the bus layer"
+
+[[image]]
+name = "p13-meters-20261006"
+date = 2026-10-06
+state = "superseded"
+md5 = "9270c3490b28010440bf20c070515d5b"
+doc = "docs/phase13_status_2026-10-06.md"
+purpose = "Phase 13: metering"
+
+[[image]]
+name = "p11h2-usbhost-20261006"
+date = 2026-10-06
+state = "superseded"
+md5 = "47c9fbe7cd4cd3f8e0390dcdbcbd1f61"
+doc = "docs/phase11_status_2026-09-30.md"
+purpose = "Phase 11 H.2: USB host bridge"
+
+[[image]]
+name = "p11h2b-usbhost-20261007"
+date = 2026-10-07
+state = "superseded"
+md5 = "b36663e1a23fb4b15c932db7ae684996"
+doc = "docs/phase11_status_2026-09-30.md"
+purpose = "Phase 11 H.2: USB host bridge fix"
+
+[[image]]
+name = "p11h3-usbhost-20261007"
+date = 2026-10-07
+state = "superseded"
+md5 = "d18f09bee3b7759dc15c274d56d53926"
+doc = "docs/phase11_status_2026-09-30.md"
+purpose = "Phase 11 H.3: link #3, the Pmods removed"
+
+[[image]]
+name = "p14s-snapshots-20261008"
+date = 2026-10-08
+state = "superseded"
+md5 = "7a7bd10a82cfde51fe5f4df8945d217e"
+doc = "docs/phase14_status_2026-10-08.md"
+purpose = "Phase 14: snapshots"
+
+[[image]]
+name = "p14g-vgroups-20261008"
+date = 2026-10-08
+state = "superseded"
+md5 = "a60916131d91768313a4ffae1b7131ea"
+doc = "docs/phase14_status_2026-10-08.md"
+purpose = "Phase 14: virtual groups"
+
+[[image]]
+name = "p14g2-vgroups-20261008"
+date = 2026-10-08
+state = "superseded"
+md5 = "01dbbd7a17e7eea8866c8444352bf57b"
+doc = "docs/phase14_status_2026-10-08.md"
+purpose = "Phase 14: virtual groups, fix"
+
+[[image]]
+name = "p15a-sources-20261008"
+date = 2026-10-08
+state = "fallback"
+md5 = "1179c83d18bd5a396150cfdf50dc4038"
+doc = "docs/phase15_status_2026-10-08.md"
+purpose = "Phase 15: channel sources and counts; the fallback image"
+
+[[image]]
+name = "p15b-health-20261010"
+date = 2026-10-10
+state = "withdrawn"
+md5 = "b9a2d41d91b8c3b4d58f362bd5b9e480"
+doc = "docs/hardening_status_2026-10-10.md"
+purpose = "Hardening: health tools; broke board -> Mac AVB, withdrawn"
+
+[[image]]
+name = "p15c-hardening-20261017"
+date = 2026-10-17
+state = "superseded"
+md5 = "fa18e15def399f9000bde2d718d3f272"
+doc = "docs/hardening_status_2026-10-10.md"
+purpose = "Hardening: clock-step fix (H-F4), H-F1, H-F5"
+
+[[image]]
+name = "p15d-hardening-20261025"
+date = 2026-10-25
+state = "superseded"
+md5 = "b21e30c158db4330796322f8e94e2269"
+doc = "docs/hardening_status_2026-10-10.md"
+purpose = "Hardening: Ethernet PAUSE off (H-F7), persistent journal"
+
+[[image]]
+name = "p15e-hardening-20261026"
+date = 2026-10-26
+state = "baseline"
+md5 = "158f9344478b658df63a0e0109c636bf"
+doc = "docs/hardening_status_2026-10-10.md"
+purpose = "Hardening: USB request queue 8 (H-F8); the last formally benched baseline"
+
+[[image]]
+name = "lf2-smooth-20261031"
+date = 2026-10-31
+state = "not-flashed"
+md5 = "30d0fe3b2843267baea54b159083e5f6"
+doc = "docs/library_foundation_proposal_2026-10-10.md"
+purpose = "Library foundation: multi-frame core and smoothing (LF1-LF3)"
+
+[[image]]
+name = "lf8-inserts-20261101"
+date = 2026-11-01
+state = "not-flashed"
+md5 = "06aa00e44f8ea7ede6f98f9c2317904d"
+doc = "docs/insert_architecture_proposal_2026-10-31.md"
+purpose = "Library foundation: inserts and the gain pool (LF8)"
+
+[[image]]
+name = "eq1-eq-20261118"
+date = 2026-11-18
+state = "failed"
+md5 = "ac365a9d81c0040fec4bc2a7721d852b"
+doc = "docs/eq_proposal_2026-11-17.md"
+purpose = "EQ pool; negative samples went to full scale (synthesis trimmed a RAM's sign)"
+
+[[image]]
+name = "eq2-eqfix-20261118"
+date = 2026-11-18
+state = "superseded"
+md5 = "a3bb6e17007a0b92fafe25b9242abf82"
+doc = "docs/eq_proposal_2026-11-17.md"
+purpose = "EQ pool, fixed"
+
+[[image]]
+name = "tc1-timecode-20261119"
+date = 2026-11-19
+state = "on-board"
+md5 = "8d1140124cac8901489171b521d96996"
+doc = "docs/timecode_proposal_2026-11-18.md"
+purpose = "Timecode readout (with everything before it)"

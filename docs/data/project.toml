@@ -1,0 +1,44 @@
+# StudioRunner Core: the project's fixed facts.
+# Schema and rules: docs/data/README.md. Checked by scripts/facts.py.
+
+[project]
+name = "StudioRunner Core"
+codename = "FPGAmixer"            # still used in file names, the Yocto layer, the RTL top and the tools
+description = "An FPGA digital mixer and audio router on a Zynq UltraScale+ MPSoC, with USB and AVB front doors, controlled over OSC by the StudioRunner app"
+repo = "https://github.com/dweeeezil/StudioRunner-Core"
+library_repo = "https://github.com/dweeeezil/HDL-DSP-Library"   # the DSP blocks, a submodule at src/lib
+controller = "StudioRunner (macOS app, a separate repository)"
+facts_as_of = 2026-12-14
+
+[board]
+name = "Digilent Genesys ZU-3EG"
+device = "xczu3eg-sfvc784-1-e"
+board_part = "digilentinc.com:gzu_3eg:part0:1.0"
+ps = "quad Cortex-A53 (aarch64) running Linux; PL clocked from the PS and a 25 MHz board clock"
+
+[audio]
+sample_rate_hz = 48000
+sample_bits = 24
+mclk_hz = 12288000                # the core's one audio clock, steered onto gPTP time
+frame_cycles = 256                # mclk cycles per audio frame
+inputs = 20
+buses = 20
+outputs = 20
+io_ports = 20                     # front-door ports the patch chooses from
+
+[inserts]
+slots_per_pool = 32
+max_per_channel = 8               # K
+latency_frames = 9                # K + 1, at every insert point, used or not
+smoothing_k = 8                   # coef_smooth: tau = 2^K frames = 5.3 ms
+
+[control]
+osc_tcp_port = 8000               # length-prefixed framing (len32) by default
+osc_udp_port = 8001               # never replies
+bonjour = "_studiorunner._tcp"
+standard = "docs/FPGA Mixer OSC Standard.md"
+
+[toolchain]
+vivado = "2026.1"
+linux = "AMD EDF 2026.1 (Yocto scarthgap), built on a Hyper-V VM"
+board_python = "3.12"

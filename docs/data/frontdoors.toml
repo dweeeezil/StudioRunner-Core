@@ -1,0 +1,49 @@
+# The front doors: every way audio enters or leaves the core. Each one meets
+# the core at the PCM contract (docs/architecture_modules.md sec. 2) through a
+# PS-PL link (pcm_link + an AMD Audio Formatter + an ALSA card) and presents
+# samples on mclk; any foreign clock is bridged inside the front door.
+# ports: the core's I/O ports it occupies (the patch picks ports per channel).
+
+[[frontdoor]]
+id = "usb-host"
+name = "USB host: an audio interface on the board"
+connector = "USB Type-A (PS USB1, host mode)"
+device = "MOTU M2 (class-compliant, 2 x 2); the board's analog I/O"
+link = "link #3 (u_link3, ALSA card FPGAmixerLink3)"
+ports = "0-3 (the M2 uses 0-1)"
+clocking = "the interface runs on its own clock: resampled to mclk in Linux (libsamplerate) with a ratio servo per direction"
+linux = "yocto/meta-fpgamixer/recipes-apps/fpgamixer-usbhost"
+feature = "usb-host"
+
+[[frontdoor]]
+id = "usb-device"
+name = "USB device: the board as a computer's audio interface"
+connector = "USB Type-C (PS USB0, device mode)"
+device = "UAC2 gadget (f_uac2, patched for one clock source), 8 x 8; the Mac lists it as 'Topology Control'"
+link = "link #1 (u_link, ALSA card FPGAmixerLink)"
+ports = "4-11"
+clocking = "the host is steered to mclk through the UAC2 feedback endpoint (a pitch servo in the bridge); no resampling"
+linux = "yocto/meta-fpgamixer/recipes-apps/fpgamixer-usb-gadget, fpgamixer-usb-bridge"
+feature = "usb-device"
+
+[[frontdoor]]
+id = "avb"
+name = "AVB: network audio over Ethernet"
+connector = "Gigabit Ethernet (TI DP83867, PS GEM0, IEEE 1588 timestamps)"
+device = "IEEE 1722 AAF talker and listener, 8 channels each way; AVDECC entity and MSRP/MVRP; the Mac lists it as 'StudioRunner AVB'"
+link = "link #2 (u_link2, ALSA card FPGAmixerLink2)"
+ports = "12-19"
+clocking = "mclk is steered onto gPTP time, so the stream and the core share one clock; no servo"
+linux = "yocto/meta-fpgamixer/recipes-apps/fpgamixer-avb, fpgamixer-gptp, fpgamixer-mediaclock; tools/avb_entityd.py"
+feature = "avb"
+
+[[frontdoor]]
+id = "pmod-i2s"
+name = "Pmod I2S2 analog I/O"
+connector = "Pmod ports JB and JC"
+device = "two Digilent Pmod I2S2 (CS4344 DAC, CS5343 ADC)"
+link = "direct I2S in the PL (no PS)"
+ports = "0-3 until Phase 11"
+clocking = "I2S clocks derived from mclk"
+linux = "none"
+feature = "pmod-i2s"
