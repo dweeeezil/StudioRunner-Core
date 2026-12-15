@@ -10,9 +10,16 @@ ref = "docs/eq_proposal_2026-11-17.md"
 about = "Deliberately deferred: the T1 null-test gate for the multi-frame core, smoothing and inserts (lf2, lf8), the EQ bench (EQ proposal sec. 7.9) and the timecode bench (timecode proposal sec. 12.2). Until it runs, p15e stays the last formally benched baseline."
 
 [[item]]
+id = "discovery"
+kind = "work"
+title = "Device discovery and the port pool: decided (U1-U19); next D0 (measure on the board)"
+ref = "docs/discovery_proposal_2026-12-15.md"
+about = "Proposed and decided 2026-12-15 (48 x 32 x 32, new DMA link, 192-port pool, computer link 16 in / 8 out, class-compliant only, board as AVDECC controller and media clock master, 8 + 8 AVB streams). 16 + 16 AVB streams later, software only, if the CPU allows. Dynamics is paused for it. D0 measures the 18i20 and the CPU before anything is built. AVB switch on order."
+
+[[item]]
 id = "dynamics-step-c"
 kind = "work"
-title = "Dynamics step C: simulate, test and build the image"
+title = "Dynamics step C: simulate, test and build the image (paused 2026-12-15 for discovery)"
 ref = "docs/dynamics_proposal_2026-11-22.md"
 about = "Router keys, pool 2 and the server are written (on main since PR #12) but never simulated or tested. Since it, three server tests fail on main (test_osc_mixer_server: Config.test_shape_matches_the_mocks_standard_profile, Metering.test_rate_is_clamped, Inserts.test_refusals_change_nothing_and_answer_only_the_requester; all pass on a85d1d7, just before). Next: those, the regressions, the Python tests (test_mixer_dyn and the others in sec. 11.3), mutants, a Vivado check, then an image."
 

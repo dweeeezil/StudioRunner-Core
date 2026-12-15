@@ -387,3 +387,9 @@ path = "docs/timecode_proposal_2026-11-18.md"
 role = "design"
 state = "current"
 about = "The LTC timecode readout"
+
+[[doc]]
+path = "docs/discovery_proposal_2026-12-15.md"
+role = "design"
+state = "current"
+about = "Device discovery, the port pool (wide DMA link), the 48 x 32 x 32 core, the board as AVDECC controller"
