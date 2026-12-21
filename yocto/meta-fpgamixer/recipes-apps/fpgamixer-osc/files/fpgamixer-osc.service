@@ -4,6 +4,9 @@ Documentation=file:///usr/lib/fpgamixer/mixer_state.py
 # The PL is configured by FSBL before Linux starts, so the register windows
 # exist by the time this runs. No network ordering is needed: the server binds
 # 0.0.0.0 and serves whichever interfaces come up.
+# After devd (D1): its first report is there, so the first patch push has the
+# devices' ports; without it the server still starts and follows devd later.
+After=fpgamixer-devd.service
 
 [Service]
 Type=simple

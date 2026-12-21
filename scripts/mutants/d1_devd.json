@@ -1,0 +1,218 @@
+[
+ {
+  "name": "altset without a colon is missed",
+  "file": "tools/devd_scan.py",
+  "old": "m = re.fullmatch(r\"Altset (\\d+)\", line)",
+  "new": "m = None"
+ },
+ {
+  "name": "a tie in one setting goes to the lower rate",
+  "file": "tools/devd_scan.py",
+  "old": "key=lambda r: (abs(r - rate), -r)",
+  "new": "key=lambda r: (abs(r - rate), r)"
+ },
+ {
+  "name": "a tie between settings goes to the lower rate",
+  "file": "tools/devd_scan.py",
+  "old": "key=lambda x: (abs(x - rate), -x)",
+  "new": "key=lambda x: (abs(x - rate), x)"
+ },
+ {
+  "name": "fewest channels win",
+  "file": "tools/devd_scan.py",
+  "old": "best = max(at,",
+  "new": "best = min(at,"
+ },
+ {
+  "name": "the worst format is used",
+  "file": "tools/devd_scan.py",
+  "old": "fmt = min((f for f in best.formats if f in BRIDGE_FORMATS), key=BRIDGE_FORMATS.index)",
+  "new": "fmt = max((f for f in best.formats if f in BRIDGE_FORMATS), key=BRIDGE_FORMATS.index)"
+ },
+ {
+  "name": "formats the bridge can't take count",
+  "file": "tools/devd_scan.py",
+  "old": "any(f in BRIDGE_FORMATS for f in a.formats)",
+  "new": "True"
+ },
+ {
+  "name": "a continuous range is one rate",
+  "file": "tools/devd_scan.py",
+  "old": "return self.rate_range[0] <= rate <= self.rate_range[1]",
+  "new": "return rate == self.rate_range[1]"
+ },
+ {
+  "name": "a range's nearest rate is its top",
+  "file": "tools/devd_scan.py",
+  "old": "return min(max(rate, self.rate_range[0]), self.rate_range[1])",
+  "new": "return self.rate_range[1]"
+ },
+ {
+  "name": "uac2 setting names ignored",
+  "file": "tools/devd_scan.py",
+  "old": "if uac2 and len(general) >= 16 and general[15]:",
+  "new": "if False:"
+ },
+ {
+  "name": "uac2 predefined channels ignored",
+  "file": "tools/devd_scan.py",
+  "old": "return general[15], _popcount(general[11:15])",
+  "new": "return general[15], 0"
+ },
+ {
+  "name": "no names from the terminal",
+  "file": "tools/devd_scan.py",
+  "old": "if c and c[2]:\n        return c[2], c[1]",
+  "new": "if False:\n        return c[2], c[1]"
+ },
+ {
+  "name": "uac1 names at the wrong offset",
+  "file": "tools/devd_scan.py",
+  "old": "return d[7], _popcount(d[8:10]), d[10]",
+  "new": "return d[7], _popcount(d[8:10]), d[9]"
+ },
+ {
+  "name": "uac2 terminal names at the wrong offset",
+  "file": "tools/devd_scan.py",
+  "old": "return d[8], _popcount(d[9:13]), d[13]",
+  "new": "return d[8], _popcount(d[9:13]), d[12]"
+ },
+ {
+  "name": "names don't skip predefined channels",
+  "file": "tools/devd_scan.py",
+  "old": "name = (strings or {}).get(first + c - predefined)",
+  "new": "name = (strings or {}).get(first + c)"
+ },
+ {
+  "name": "too many strings asked for",
+  "file": "tools/devd_scan.py",
+  "old": "for i in range(c.channels - at[1])})",
+  "new": "for i in range(c.channels)})"
+ },
+ {
+  "name": "no serial, no port in the identity",
+  "file": "tools/devd_scan.py",
+  "old": "return f\"usb:{vendor}:{product}:port-{port}\"",
+  "new": "return f\"usb:{vendor}:{product}:\""
+ },
+ {
+  "name": "a serial isn't cleaned",
+  "file": "tools/devd_scan.py",
+  "old": "re.sub(r'[^0-9A-Za-z._-]', '_', serial)",
+  "new": "serial"
+ },
+ {
+  "name": "two identical devices share an id",
+  "file": "tools/devd_scan.py",
+  "old": "(f\"{c.id}@{c.port}\" if len(same[c.id]) > 1 else c.id)",
+  "new": "(f\"{c.id}@{c.port}\" if len(same[c.id]) > 2 else c.id)"
+ },
+ {
+  "name": "any interface class is taken",
+  "file": "tools/devd_scan.py",
+  "old": "if cls is None or int(cls, 16) != AUDIO_CLASS:",
+  "new": "if cls is None:"
+ },
+ {
+  "name": "no streams isn't a reason",
+  "file": "tools/devd_scan.py",
+  "old": "elif not card.streams:",
+  "new": "elif False:"
+ },
+ {
+  "name": "the computer is connected while merely attached",
+  "file": "tools/devd_scan.py",
+  "old": "== \"configured\" for u in udcs)",
+  "new": "!= \"not attached\" for u in udcs)"
+ },
+ {
+  "name": "a second configuration is read too",
+  "file": "tools/devd_scan.py",
+  "old": "if configs > 1:\n                break",
+  "new": "if False:\n                break"
+ },
+ {
+  "name": "the wrong language for strings",
+  "file": "tools/devd_scan.py",
+  "old": "0x0300 | index, langid, 255",
+  "new": "0x0300 | index, 0, 255"
+ },
+ {
+  "name": "not sticky",
+  "file": "tools/devd_pool.py",
+  "old": "if mine is not None and all(",
+  "new": "if False and all("
+ },
+ {
+  "name": "holds aren't avoided",
+  "file": "tools/devd_pool.py",
+  "old": "for avoid in (held, set()):",
+  "new": "for avoid in (set(),):"
+ },
+ {
+  "name": "a partial block is the first run",
+  "file": "tools/devd_pool.py",
+  "old": "start, n = max(runs, key=lambda r: (r[1], -r[0]))",
+  "new": "start, n = runs[0]"
+ },
+ {
+  "name": "one device too many in a segment",
+  "file": "tools/devd_pool.py",
+  "old": "< s.max_devices]",
+  "new": "<= s.max_devices]"
+ },
+ {
+  "name": "any segment takes any kind",
+  "file": "tools/devd_pool.py",
+  "old": "segs = [s for s in self.segments if kind in s.kinds]",
+  "new": "segs = list(self.segments)"
+ },
+ {
+  "name": "a device's own ports block its growing",
+  "file": "tools/devd_pool.py",
+  "old": "if a.segment == seg.name and a.id != but:",
+  "new": "if a.segment == seg.name:"
+ },
+ {
+  "name": "a taken hold stays held",
+  "file": "tools/devd_pool.py",
+  "old": "if set(range(s, s + n)) & set(b.ports()):\n                        del other[direction]",
+  "new": "if False:\n                        del other[direction]"
+ },
+ {
+  "name": "a routed device with no ports doesn't grow",
+  "file": "tools/devd_pool.py",
+  "old": "if not a.short or (a.total and in_use(a.id)):",
+  "new": "if not a.short or in_use(a.id):"
+ },
+ {
+  "name": "routed devices grow",
+  "file": "tools/devd_pool.py",
+  "old": "if not a.short or (a.total and in_use(a.id)):",
+  "new": "if not a.short:"
+ },
+ {
+  "name": "growing without gaining",
+  "file": "tools/devd_pool.py",
+  "old": "if b.total > a.total:",
+  "new": "if b.total >= a.total:"
+ },
+ {
+  "name": "leaving forgets the block",
+  "file": "tools/devd_pool.py",
+  "old": "        self.present.pop(id, None)",
+  "new": "        self.present.pop(id, None)\n        self.memory.pop(id, None)"
+ },
+ {
+  "name": "a connected device can be forgotten",
+  "file": "tools/devd_pool.py",
+  "old": "if id in self.present:\n            raise",
+  "new": "if False:\n            raise"
+ },
+ {
+  "name": "the names are asked for under the id before it is made unique",
+  "file": "tools/devd_scan.py",
+  "old": "        card.id = unique[card.number]\n        return strings_for(card, indexes)",
+  "new": "        return strings_for(card, indexes)"
+ }
+]

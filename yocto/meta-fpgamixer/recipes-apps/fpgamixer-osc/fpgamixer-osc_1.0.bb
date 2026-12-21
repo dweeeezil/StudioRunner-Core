@@ -21,6 +21,8 @@ SRC_URI = " \
     file://mixer_snapshots.py \
     file://mixer_inserts.py \
     file://mixer_eq.py \
+    file://mixer_dyn.py \
+    file://mixer_devices.py \
     file://mixer_timecode.py \
     file://fpgamixer_health.sh \
     file://fpgamixer-osc.service \
@@ -57,7 +59,7 @@ do_install() {
     install -d ${D}${APPDIR}
     install -m 0644 ${S}/osc_mixer_server.py ${S}/osc_codec.py ${S}/osc_discovery.py \
         ${S}/mixer_params.py ${S}/mixer_state.py ${S}/mixer_hw.py ${S}/mixer_meters.py \
-        ${S}/mixer_snapshots.py ${S}/mixer_inserts.py ${S}/mixer_eq.py \
+        ${S}/mixer_snapshots.py ${S}/mixer_inserts.py ${S}/mixer_eq.py ${S}/mixer_dyn.py ${S}/mixer_devices.py \
         ${S}/mixer_timecode.py ${D}${APPDIR}/
 
     # Hardening T4: the health summary (shell; mixer_hw.py health for the PL)

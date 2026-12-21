@@ -1,0 +1,110 @@
+[
+ {
+  "name": "a device that goes isn't let go",
+  "file": "tools/devd.py",
+  "old": "            self.pool.leave(ident)\n",
+  "new": "            pass\n"
+ },
+ {
+  "name": "routed devices grow",
+  "file": "tools/devd.py",
+  "old": "self.pool.grow(lambda i: i in self.in_use)",
+  "new": "self.pool.grow()"
+ },
+ {
+  "name": "a bridge is restarted for nothing",
+  "file": "tools/devd.py",
+  "old": "if self.bridges.get(inst) == args:\n                continue",
+  "new": "if False:\n                continue"
+ },
+ {
+  "name": "a stopped bridge's file stays",
+  "file": "tools/devd.py",
+  "old": "            self._env_remove(inst)\n            del self.bridges[inst]",
+  "new": "            del self.bridges[inst]"
+ },
+ {
+  "name": "a block off the link's start is bridged",
+  "file": "tools/devd.py",
+  "old": "if b.n and b.start != seg.first:\n            return None",
+  "new": "if False:\n            return None"
+ },
+ {
+  "name": "every channel is carried, not those with ports",
+  "file": "tools/devd.py",
+  "old": "carried, str(b.n)]",
+  "new": "carried, str(d.choice.channels)]"
+ },
+ {
+  "name": "a device with no room gets a bridge",
+  "file": "tools/devd.py",
+  "old": "if s is None or alloc.total == 0 or seg is None or not seg.link:",
+  "new": "if s is None or seg is None or not seg.link:"
+ },
+ {
+  "name": "a second stream gets ports",
+  "file": "tools/devd.py",
+  "old": "runs = s.index == 0",
+  "new": "runs = True"
+ },
+ {
+  "name": "the report is rewritten without a change",
+  "file": "tools/devd.py",
+  "old": "if report == self.report:\n            return False",
+  "new": "if False:\n            return False"
+ },
+ {
+  "name": "the report isn't kept",
+  "file": "tools/devd.py",
+  "old": "        self.save(self.state())\n        return True",
+  "new": "        return True"
+ },
+ {
+  "name": "the computer is always connected",
+  "file": "tools/devd.py",
+  "old": "\"connected\" if ident != \"computer\" or devd_scan.computer_connected(self.fs) else \"missing\"",
+  "new": "\"connected\""
+ },
+ {
+  "name": "a connected device can be forgotten",
+  "file": "tools/devd.py",
+  "old": "if ident in self.pool.present:\n                return f\"forget {ident}: connected\"",
+  "new": "if False:\n                return f\"forget {ident}: connected\""
+ },
+ {
+  "name": "forgetting keeps the names",
+  "file": "tools/devd.py",
+  "old": "            self.names.pop(ident, None)\n",
+  "new": "            pass\n"
+ },
+ {
+  "name": "in-use counts the word itself",
+  "file": "tools/devd.py",
+  "old": "self.in_use = set(words[1:])",
+  "new": "self.in_use = set(words)"
+ },
+ {
+  "name": "unreadable names are asked for again",
+  "file": "tools/devd.py",
+  "old": "have = {**have, **got, **{i: \"\" for i in missing if i not in got}}",
+  "new": "have = {**have, **got}"
+ },
+ {
+  "name": "names come back with text keys",
+  "file": "tools/devd.py",
+  "old": "self.names = {k: {int(i): v for i, v in n.items()}",
+  "new": "self.names = {k: {i: v for i, v in n.items()}"
+ },
+ {
+  "name": "a device's own rate isn't reported",
+  "file": "tools/devd.py",
+  "old": "if d.choice.rate != devd_scan.RATE:",
+  "new": "if False:"
+ },
+ {
+  "name": "forget isn't kept",
+  "file": "tools/devd.py",
+  "old": "            self.names.pop(ident, None)\n            self.save(self.state())",
+  "new": "            self.names.pop(ident, None)"
+ }
+]

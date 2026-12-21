@@ -1,0 +1,18 @@
+[Unit]
+Description=FPGAmixer USB host bridge for the device on hub port %i
+Documentation=file:///usr/bin/fpgamixer-usbhost-bridge
+# Started, restarted and stopped by fpgamixer-devd, one instance per USB
+# audio device with ports (D1); its arguments (card, formats, rates, channel
+# counts, the link) are in the environment file devd writes. Stopped with devd.
+PartOf=fpgamixer-devd.service
+After=fpgamixer-devd.service sound.target
+# Exits if the device goes; devd stops the instance then. Restarted after
+# other failures for as long as devd wants it.
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/etc/fpgamixer/usbhost.conf
+EnvironmentFile=/run/fpgamixer/usbhost/%i.env
+ExecStart=/usr/bin/fpgamixer-usbhost-bridge $USBHOST_ARGS -q ${USBHOST_QUALITY}
+Restart=on-failure
+RestartSec=2

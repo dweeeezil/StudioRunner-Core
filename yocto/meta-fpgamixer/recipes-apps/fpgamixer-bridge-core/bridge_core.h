@@ -81,15 +81,24 @@ struct bridge_rate {
 	void (*stop)(void *ctx);
 };
 
-/* Most a rate stage may produce from one period: ratios are kept within
- * +/- RATE_SPAN of 1 by its users, plus the converter's own slack. */
+/* Most a rate stage may produce from n input frames at a nominal ratio near
+ * 1: ratios are kept within +/- RATE_SPAN of it by its users, plus the
+ * converter's own slack. For another nominal ratio, pass n * ratio (D1: a
+ * device at 44.1 kHz against the link's 48). */
 #define BRIDGE_RATE_MAX_OUT(n) ((n) + (n) / 50 + 64)
 
 struct bridge_dir {
 	const char *name;                  /* for the log */
 	const char *cap_dev, *play_dev;
-	snd_pcm_format_t cap_fmt, play_fmt;   /* S24_LE, S24_3LE, S24_3BE, S32_BE or S32_LE */
+	snd_pcm_format_t cap_fmt, play_fmt;   /* S16_LE, S24_LE, S24_3LE, S24_3BE, S32_BE or S32_LE */
 	unsigned int channels, rate;       /* channels: the capture side's */
+	unsigned int cap_rate, play_rate;  /* D1: 0 = rate. They may differ only with
+					    * a rate stage, whose nominal ratio is
+					    * then play_rate / cap_rate */
+	unsigned int carry;                /* D1: 0 = min(channels, play_channels).
+					    * Otherwise at most this many are carried
+					    * (and resampled): a device's channels
+					    * that have ports */
 	unsigned int play_channels;        /* 0: the same as channels. Otherwise the
 					    * first min(channels, play_channels) are
 					    * carried, extra playback channels get

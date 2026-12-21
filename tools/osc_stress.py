@@ -11,12 +11,14 @@ a frame strobe, so no change elsewhere may ever touch a protected sample.
 Protected (never changed):
   - the null-test path given on the command line: --in I --bus B --out O
     (1-based, as the app numbers them), with everything that can reach it;
-  - unless --allow-analog: every output patched to an Analog port (your
-    speakers and headphones), and everything that feeds it;
+  - unless --allow-analog: every output patched to a speaker output (your
+    speakers and headphones: since D1 an output of a USB host device, from
+    the config's devices block; before, an "Analog" port), and everything
+    that feeds it;
   - "everything that feeds": the buses mixed into a protected output, the
     inputs mixed into a protected bus, and every channel in a virtual group
     with a protected channel. No destination ever moves onto a protected
-    output's port, no Analog port is ever assigned (unless --allow-analog),
+    output's port, no speaker output is ever assigned (unless --allow-analog),
     and the counts never hide a protected channel.
 Names change everywhere (they never reach the audio).
 
@@ -62,7 +64,10 @@ class Mixer:
         self.modules = config["modules"]
         self.system = config.get("system", {})
         self.values = dict(config["values"])
-        self.ports = [l for l in self.modules.get("destination", {}).get("optionLabels", [])]
+        self.sources = option_values(self.modules.get("source"))
+        self.dests = option_values(self.modules.get("destination"))
+        self.labels = dict(zip(self.dests, self.modules.get("destination", {}).get("optionLabels", [])))
+        self.speakers = speaker_outputs(config)
 
     def count(self, zone):
         z = self.zones[zone]
@@ -73,6 +78,23 @@ class Mixer:
             return self.values[path]
         module = path.rsplit("/", 1)[1]
         return self.modules[module].get("default")
+
+
+def option_values(spec):
+    """An enum's option values (a config without 'options': 0, 1, ... per label)."""
+    if not spec:
+        return []
+    return [float(v) for v in spec.get("options", range(len(spec.get("optionLabels", []))))]
+
+
+def speaker_outputs(config):
+    """The destinations that may drive speakers: every output of a USB host
+    device (D1, the devices block), else the ports labelled "Analog"."""
+    if "devices" in config:
+        return {float(e["endpoint"]) for d in config["devices"] if d.get("kind") == "usbHost"
+                for e in d.get("outputs", [])}
+    spec = config["modules"].get("destination", {})
+    return {v for v, l in zip(option_values(spec), spec.get("optionLabels", [])) if l.startswith("Analog")}
 
 
 def protected_sets(m, null_path, allow_analog):
@@ -86,8 +108,8 @@ def protected_sets(m, null_path, allow_analog):
         prot["outputChannel"].add(o)
     if not allow_analog and "destination" in m.modules:
         for o in range(m.count("outputChannel")):
-            d = int(m.value(f"outputChannel/{o}/destination"))
-            if d and m.ports[d].startswith("Analog"):
+            d = float(m.value(f"outputChannel/{o}/destination"))
+            if d and d in m.speakers:
                 prot["outputChannel"].add(o)
     n_in, n_bus, n_out = (m.count(z) for z in CH_ZONES)
     changed = True
@@ -228,13 +250,13 @@ class Stress:
             elif pick < 0.92 and "source" in m.modules:
                 free = self.free("inputChannel")
                 if free:
-                    return f"inputChannel/{r.choice(free)}/source", float(r.randrange(len(m.ports)))
+                    return f"inputChannel/{r.choice(free)}/source", r.choice(m.sources)
             elif "destination" in m.modules:
                 free = self.free("outputChannel")
-                ok = [p for p in range(len(m.ports)) if p not in self.held_ports
-                      and (self.allow_analog or not m.ports[p].startswith("Analog"))]
+                ok = [v for v in m.dests if int(v) not in self.held_ports
+                      and (self.allow_analog or v not in m.speakers)]
                 if free:
-                    return f"outputChannel/{r.choice(free)}/destination", float(r.choice(ok))
+                    return f"outputChannel/{r.choice(free)}/destination", r.choice(ok)
 
     # ----- the less frequent things -----
     def recall(self):

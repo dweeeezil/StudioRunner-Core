@@ -30,7 +30,9 @@ while [ $# -gt 0 ]; do
 done
 """
 SYSTEMCTL = """#!/bin/sh
+# list-units ...: $STUB/units (one unit per line, as --plain --no-legend prints them)
 # show <unit> ...: $STUB/<unit>.state if there is one, else active running
+if [ "$1" = list-units ]; then cat "$STUB/units" 2>/dev/null; exit 0; fi
 if [ -f "$STUB/$2.state" ]; then cat "$STUB/$2.state"
 else printf 'ActiveState=active\\nSubState=running\\nNRestarts=0\\n'; fi
 """
@@ -60,6 +62,10 @@ class HealthCase(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.dir)
+
+    def units(self, *lines):
+        with open(os.path.join(self.dir, "units"), "w", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
 
     def journal(self, unit, lines):
         with open(os.path.join(self.dir, unit + ".log"), "w", newline="\n") as f:
@@ -121,13 +127,28 @@ class Bridges(HealthCase):
         self.assertFalse(any("NOT MOVING" in l for l in out), out)
 
     def test_no_status_line_shows_the_last_line(self):
-        self.journal("fpgamixer-usbhost-bridge", [
+        self.units("fpgamixer-usbhost-bridge@1-1.1.service loaded failed failed FPGAmixer USB host bridge")
+        self.journal("fpgamixer-usbhost-bridge@1-1.1", [
             "Started FPGAmixer USB host bridge.",
-            "interface 'M2' not present; waiting for it"])
+            "card '4' gone; stopping"])
         out = self.run_health()
-        got = self.bridge_lines(out, "fpgamixer-usbhost-bridge")
-        self.assertEqual(got, ["    no status line; its last line: "
-                               "interface 'M2' not present; waiting for it"])
+        got = self.bridge_lines(out, "fpgamixer-usbhost-bridge@1-1.1")
+        self.assertEqual(got, ["    no status line; its last line: card '4' gone; stopping"])
+
+    def test_every_usb_host_bridge_instance(self):
+        self.units("fpgamixer-usbhost-bridge@1-1.1.service loaded active running FPGAmixer USB host bridge",
+                   "fpgamixer-usbhost-bridge@1-1.2.service loaded active running FPGAmixer USB host bridge")
+        self.journal("fpgamixer-usbhost-bridge@1-1.2", [line("A usb->pl", 48000)])
+        out = self.run_health()
+        self.assertEqual(self.bridge_lines(out, "fpgamixer-usbhost-bridge@1-1.2"),
+                         ["    " + line("A usb->pl", 48000)])
+        self.assertTrue(any(l.startswith("  fpgamixer-usbhost-bridge@1-1.1: ") for l in out), out)
+        self.assertFalse(any("none running" in l for l in out), out)
+
+    def test_no_usb_host_bridge(self):
+        out = self.run_health()
+        self.assertIn("  fpgamixer-usbhost-bridge@*: none running (no USB device has ports)", out)
+        self.assertTrue(any(l.startswith("  fpgamixer-devd: ") for l in out), out)
 
 
 class Services(HealthCase):

@@ -1,0 +1,46 @@
+{
+ "note": "The board's sound devices on 2026-12-21 (discovery proposal sec. 13.3), from build/d0/usb_capture.txt: the Scarlett 18i20 (3rd gen) and the MOTU M2 on the hub, the three link cards, the USB gadget. Serial numbers replaced by made-up ones (the repo is public); devnum and bInterfaceClass are not in the capture: devnum made up, bInterfaceClass taken from the interface's own descriptor.",
+ "links": {
+  "/sys/class/sound/card0/device": "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/1-1.2:1.0",
+  "/sys/class/sound/card1/device": "/sys/devices/platform/fpgamixer-link",
+  "/sys/class/sound/card2/device": "/sys/devices/platform/fpgamixer-link2",
+  "/sys/class/sound/card3/device": "/sys/devices/platform/fpgamixer-link3",
+  "/sys/class/sound/card4/device": "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/1-1.1:1.0",
+  "/sys/class/sound/card5/device": "/sys/devices/platform/axi/ff9d0000.usb/fe200000.usb/gadget.0"
+ },
+ "text": {
+  "/sys/class/sound/card0/id": "USB",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/idVendor": "1235",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/idProduct": "8215",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/product": "Scarlett 18i20 USB",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/manufacturer": "Focusrite",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/devpath": "1.2",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/busnum": "1",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/speed": "480",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/serial": "X0000000000001",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/devnum": "4",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/1-1.2:1.0/bInterfaceClass": "01",
+  "/proc/asound/card0/stream0": "Focusrite Scarlett 18i20 USB at usb-xhci-hcd.4.auto-1.2, high speed : USB Audio\n\nPlayback:\n  Status: Stop\n  Interface 1\n    Altset 1\n    Format: S32_LE\n    Channels: 20\n    Endpoint: 0x01 (1 OUT) (ASYNC)\n    Rates: 44100, 48000\n    Data packet interval: 125 us\n    Bits: 24\n    Sync Endpoint: 0x81 (1 IN)\n    Sync EP Interface: 2\n    Sync EP Altset: 1\n    Implicit Feedback Mode: Yes\n  Interface 1\n    Altset 2\n    Format: S32_LE\n    Channels: 18\n    Endpoint: 0x01 (1 OUT) (ASYNC)\n    Rates: 88200, 96000\n    Data packet interval: 125 us\n    Bits: 24\n    Sync Endpoint: 0x81 (1 IN)\n    Sync EP Interface: 2\n    Sync EP Altset: 2\n    Implicit Feedback Mode: Yes\n  Interface 1\n    Altset 3\n    Format: S32_LE\n    Channels: 10\n    Endpoint: 0x01 (1 OUT) (ASYNC)\n    Rates: 176400, 192000\n    Data packet interval: 125 us\n    Bits: 24\n    Channel map: FL FR FC LFE RL RR FLC FRC RC SL\n    Sync Endpoint: 0x81 (1 IN)\n    Sync EP Interface: 2\n    Sync EP Altset: 3\n    Implicit Feedback Mode: Yes\n\nCapture:\n  Status: Stop\n  Interface 2\n    Altset 1\n    Format: S32_LE\n    Channels: 20\n    Endpoint: 0x81 (1 IN) (ASYNC)\n    Rates: 44100, 48000\n    Data packet interval: 125 us\n    Bits: 24\n  Interface 2\n    Altset 2\n    Format: S32_LE\n    Channels: 18\n    Endpoint: 0x81 (1 IN) (ASYNC)\n    Rates: 88200, 96000\n    Data packet interval: 125 us\n    Bits: 24\n  Interface 2\n    Altset 3\n    Format: S32_LE\n    Channels: 10\n    Endpoint: 0x81 (1 IN) (ASYNC)\n    Rates: 176400, 192000\n    Data packet interval: 125 us\n    Bits: 24\n    Channel map: FL FR FC LFE RL RR FLC FRC RC SL\n",
+  "/sys/class/sound/card1/id": "FPGAmixerLink",
+  "/sys/class/sound/card2/id": "FPGAmixerLink2",
+  "/sys/class/sound/card3/id": "FPGAmixerLink3",
+  "/sys/class/sound/card4/id": "M2",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/idVendor": "07fd",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/idProduct": "000b",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/product": "M2",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/manufacturer": "MOTU",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/devpath": "1.1",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/busnum": "1",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/speed": "480",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/serial": "X000000002",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/devnum": "3",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/1-1.1:1.0/bInterfaceClass": "01",
+  "/proc/asound/card4/stream0": "MOTU M2 at usb-xhci-hcd.4.auto-1.1, high speed : USB Audio\n\nPlayback:\n  Status: Running\n    Interface = 1\n    Altset = 1\n    Packet Size = 72\n    Momentary freq = 48000 Hz (0x6.0000)\n  Interface 1\n    Altset 1\n    Format: S32_LE\n    Channels: 2\n    Endpoint: 0x02 (2 OUT) (ASYNC)\n    Rates: 44100, 48000, 88200, 96000, 176400, 192000\n    Data packet interval: 125 us\n    Bits: 24\n    Channel map: FL FR\n    Sync Endpoint: 0x82 (2 IN)\n    Sync EP Interface: 2\n    Sync EP Altset: 1\n    Implicit Feedback Mode: Yes\n\nCapture:\n  Status: Running\n    Interface = 2\n    Altset = 1\n    Packet Size = 72\n    Momentary freq = 48000 Hz (0x6.0000)\n  Interface 2\n    Altset 1\n    Format: S32_LE\n    Channels: 2\n    Endpoint: 0x82 (2 IN) (ASYNC)\n    Rates: 44100, 48000, 88200, 96000, 176400, 192000\n    Data packet interval: 125 us\n    Bits: 24\n    Channel map: FL FR\n",
+  "/sys/class/sound/card5/id": "UAC2Gadget",
+  "/sys/class/udc/fe200000.usb/state": "configured"
+ },
+ "hex": {
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.2/descriptors": "12010002ef020140351215826c060103020109028302060109c000080b000301002000090400000001012003092401000208bf000008240a290307000908240a2a0007000b08240a2b0007000c0a240b2803292a2b030811240202010100281400000000130000060c240314010300022800000011240201010200281400000000270000005a24060b01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c2403160101000b28000007090401000001022004090401010101022004102401020401010000001400000000130a240201041880bb0000070501053002010825010000010002090401020101022004102401020401010000001200000000130a24020104180077010007050105a803010825010000010002090401030101022004102401020401010000000a00000000130a240201041800ee020007050105e803010825010000010002090402000001022005090402010101022005102401160401010000001400000000270a240201041880bb0000070581253002010825010000010002090402020101022005102401160401010000001200000000270a24020104180077010007058125a803010825010000010002090402030101022005102401160401010000000a00000000270a240201041800ee020007058125e8030108250100000100020904030001ff01200f070583034000010904040000010100000924010001090001010904050002010300000724010001410006240201010006240202020e09240301030102010009240302040101010d09050202000200000005250101010905820200020000000525010103",
+  "/sys/devices/platform/axi/ff9e0000.usb/fe300000.usb/xhci-hcd.4.auto/usb1/1-1/1-1.1/descriptors": "12010002ef020140fd070b000702010203010902770107010080fa080b00050100200009040000010101200009240100020853000008240a020007000408240b010102000011240203010100010200000000000000060c240304020600030100000011240206020600010200000000000000060c2403050101000601000000070581030600010904010000010220000904010101010220001024010305010100000002000000000006240201041807050205cd000108250100000000000904020000010220000904020101010220001024010505010100000002000000000006240201041807058225cd0001082501000000000009040300000101000009240100010900010109040400020103000007240100014100062402010100062402020200092403010301020100092403020401010100070505020002000525010101070585020002000525010103080b05020202000009040500010202000005240001100424020205240605060705830340000a09040600020a0000000705040200020007058402000200"
+ }
+}

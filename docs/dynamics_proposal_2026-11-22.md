@@ -357,3 +357,14 @@ Steps A and B are committed (library `f11fe2f`, FPGAmixer `library-foundation`; 
 - **Q-C3, what the meter shows:** the **reduction** alone, without makeup (recommended, as consoles do). The alternative is the net gain (makeup − reduction).
 
 **Decided (the user, 2026-11-22): Q-C1 … Q-C3 as recommended.** One shared scheduler for the EQ's and the dynamics' waits (the EQ's tests unchanged); the meter zone `dyn` indexed by slot; the meter shows the reduction alone.
+
+### 11.5 Made safe for cards without the pool (2026-12-21)
+
+The work in progress stopped the server from starting on a card in two ways. Both are fixed, so D1 of `discovery_proposal_2026-12-15.md` can build on it:
+
+- **`mixer_dyn.py` wasn't installed** by the `fpgamixer-osc` recipe. It is now; a check confirmed that every module the server imports is installed.
+- **The server required the bitstream to have all three pools** (`mixer_hw.POOLS`) and stopped on `eq2` / `tc1`, which have two. It now takes the first N, N being the router's pool count, in their fixed order, and logs which types are absent. On those bitstreams it offers gain and EQ as before; the dynamics code is imported but not used.
+
+**Tests:** the two server tests that predated the type now expect it in the simulated mixer (as §11.3 plans), using `reverb` for an unknown type. In `test_mixer_hw`: a two-pool bitstream gives gain and eq and no dynamics; a three-pool one gives all three, the dynamics driver included; four pools, or a third pool without its key table, are refused. On Linux: all 159 server tests, 384 other tool tests and the stress tests pass. The metering test of the three earlier failures passes again too. Not yet checked on the board: that comes with the next image.
+
+Nothing of step C's own checks (§11.3) is done by this.

@@ -341,6 +341,20 @@ class MixerState:
             self._mark_dirty()
         return rejected
 
+    def get_branch(self, key):
+        """A copy of the top-level branch `key` (a JSON object kept whole,
+        not a parameter: the device table, D1), or None."""
+        with self.lock:
+            node = self.tree.get(key)
+            return json.loads(json.dumps(node)) if isinstance(node, dict) else None
+
+    def set_branch(self, key, node):
+        """Store the object `node` whole as the top-level branch `key`
+        (finite JSON, like every value)."""
+        with self.lock:
+            self.tree[key] = _finite_tree(json.loads(json.dumps(node)))
+            self._mark_dirty()
+
     def rename(self, new_name):
         with self.lock:
             self._put(DEVICE_NAME_PATH, new_name)

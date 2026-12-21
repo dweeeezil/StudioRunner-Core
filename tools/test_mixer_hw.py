@@ -461,15 +461,23 @@ class Patch(BusLayer):
     def test_patch_seeds_nothing_and_pushes_the_stored_table(self):
         from mixer_state import MixerState
         b = self.build(self.paths)
-        self.assertEqual(b["inputChannel"].describe()[0].modules, ("level", "source", "vgroup", "name"))
+        self.assertEqual(b["inputChannel"].describe()[0].modules, ("level", "source", "vgroup", "name", "color"))
+        import mixer_devices
+        from test_osc_mixer_server import ep
+        saved = self.srv.DEVICES                                        # D1: endpoints -> ports
+        self.addCleanup(setattr, self.srv, "DEVICES", saved)
+        self.srv.DEVICES = mixer_devices.DeviceTable(log=lambda m: None)
+        self.srv.DEVICES.update(mixer_devices.SimDevices().report())     # endpoint ep(p) on port p
+        for zone, key in (("inputChannel", "inputs"), ("outputChannel", "outputs")):
+            b[zone].patch.set_options(self.srv.DEVICES.options(key))
         state = MixerState("mixer", None)
-        state.set("outputChannel/2/destination", 7.0)
+        state.set("outputChannel/2/destination", float(ep(7, out=True)))
         for backend in b.values():
             backend.seed_and_push(state)
         self.assertEqual([reg(self.paths["inpatch"], 0x100 + 4 * c) for c in range(20)], [0] * 20)
-        self.assertEqual(reg(self.paths["outpatch"], 0x100 + 4 * 2), 7)
+        self.assertEqual(reg(self.paths["outpatch"], 0x100 + 4 * 2), 7)  # the endpoint's port
         self.assertIsNone(state.get("inputChannel/0/source", default=None))   # nothing seeded
-        b["inputChannel"].apply("5", "source", 13.0)
+        b["inputChannel"].apply("5", "source", float(ep(13)))
         self.assertEqual(reg(self.paths["inpatch"], 0x100 + 4 * 5), 13)
 
     def test_without_patch_windows_no_patch(self):
@@ -496,6 +504,7 @@ class InsertWindows(unittest.TestCase):
     of the bus layer and the patch, as an LF8 bitstream has them)."""
 
     ROUTER_ID, POOL_ID, EQ_ID = 0x49525001, 0x54505001, 0x45515001
+    ROUTER2_ID, DYN_ID = 0x49525002, 0x44595001
 
     def setUp(self):
         self.paths = {"matrix": make_window_file(config=BusLayer.MATRIX_20),
@@ -552,6 +561,23 @@ class InsertWindows(unittest.TestCase):
         self.assertIn("inserts", b["busChannel"].describe()[0].modules)
         self.assertIsInstance(b["gain"], self.srv.PoolBackend)
         self.assertIsInstance(b["eq"].driver, self.srv.EqPoolDriver)
+        self.assertNotIn("dyn", b)              # tc1's bitstream: no dynamics (yet)
+
+    def dynamics(self, router_config, keyed=True):
+        """The windows of a bitstream with the dynamics pool."""
+        for name in ("insert", "dynpool"):
+            if name in self.paths:
+                os.unlink(self.paths[name])
+        self.paths["insert"] = make_window_file(self.ROUTER2_ID if keyed else self.ROUTER_ID,
+                                                router_config)
+        self.paths["dynpool"] = make_window_file(self.DYN_ID, 0x200B100C)   # 32 x 11 lanes, LF 16, SF 12
+
+    def test_with_the_dynamics_pool(self):
+        self.dynamics(0x08200304)                  # rev 2: 3 pools, pool 2 keyed
+        b, ins = self.build_ins(self.paths)
+        self.assertEqual(list(ins.pools), ["gain", "eq", "dyn"])
+        self.assertIsInstance(b["dyn"].driver, self.srv.DynPoolDriver)
+        self.assertEqual((ins.pools["dyn"].index, ins.pools["dyn"].slots), (2, 32))
 
     def test_the_eq_window_is_8_kb(self):
         import mixer_eq
@@ -571,10 +597,18 @@ class InsertWindows(unittest.TestCase):
         self.assertIsNone(ins)
         self.assertNotIn("gain", b)
         os.unlink(self.paths["insert"])
-        self.paths["insert"] = make_window_file(self.ROUTER_ID, 0x08200309)   # 3 pools
+        self.paths["insert"] = make_window_file(self.ROUTER2_ID, 0x08200404)   # 4 pools
         with self.assertRaises(RuntimeError) as cm:
             self.build_ins(self.paths)
-        self.assertIn("mixer_hw.POOLS lists 2", str(cm.exception))
+        self.assertIn("mixer_hw.POOLS lists 3", str(cm.exception))
+        self.dynamics(0x08200309, keyed=False)    # a third pool without its key table
+        with self.assertRaises(RuntimeError) as cm:
+            self.build_ins(self.paths)
+        self.assertIn("pool 2 (dyn) has a key in mixer_hw.POOLS", str(cm.exception))
+        self.dynamics(0x08200300)                  # rev 2, the key on no pool
+        with self.assertRaises(RuntimeError) as cm:
+            self.build_ins(self.paths)
+        self.assertIn("pool 2 (dyn) has a key in mixer_hw.POOLS", str(cm.exception))
 
 
 @unittest.skipIf(os.name == "nt", "mmap with Linux flags")

@@ -1,0 +1,224 @@
+[
+ {
+  "name": "a missing device's endpoints keep their ports",
+  "file": "tools/mixer_devices.py",
+  "old": "if d[\"state\"] == \"connected\" and isinstance(port, int) and port > 0:",
+  "new": "if isinstance(port, int) and port > 0:"
+ },
+ {
+  "name": "every new endpoint gets the same number",
+  "file": "tools/mixer_devices.py",
+  "old": "                        self.next += 1\n",
+  "new": "                        pass\n"
+ },
+ {
+  "name": "a stream's channels all count as its first",
+  "file": "tools/mixer_devices.py",
+  "old": "counted[s] = c + 1",
+  "new": "counted[s] = c"
+ },
+ {
+  "name": "an unsupported device is remembered",
+  "file": "tools/mixer_devices.py",
+  "old": "            if d.get(\"supported\", True) is False:\n                continue",
+  "new": "            if False:\n                continue"
+ },
+ {
+  "name": "devd's new name isn't taken",
+  "file": "tools/mixer_devices.py",
+  "old": "            dev.kind, dev.name = d[\"kind\"], d[\"name\"]\n",
+  "new": "            pass\n"
+ },
+ {
+  "name": "devd's new channel label isn't taken",
+  "file": "tools/mixer_devices.py",
+  "old": "                    e.own = ch[\"label\"]\n",
+  "new": "                    pass\n"
+ },
+ {
+  "name": "a device reported missing counts as connected",
+  "file": "tools/mixer_devices.py",
+  "old": "return \"connected\" if d is not None and d[\"state\"] == \"connected\" else \"missing\"",
+  "new": "return \"connected\" if d is not None else \"missing\""
+ },
+ {
+  "name": "the alias isn't shown",
+  "file": "tools/mixer_devices.py",
+  "old": "        return self.alias or self.name",
+  "new": "        return self.name"
+ },
+ {
+  "name": "the user's label isn't shown",
+  "file": "tools/mixer_devices.py",
+  "old": "        return self.label or self.own",
+  "new": "        return self.own"
+ },
+ {
+  "name": "a present device can be forgotten",
+  "file": "tools/mixer_devices.py",
+  "old": "        if ident in self.present:\n            return None, f\"{ident} is present",
+  "new": "        if False:\n            return None, f\"{ident} is present"
+ },
+ {
+  "name": "in use needs every endpoint routed",
+  "file": "tools/mixer_devices.py",
+  "old": "any(e.number in used for e in d.endpoints())",
+  "new": "all(e.number in used for e in d.endpoints())"
+ },
+ {
+  "name": "next is taken as stored",
+  "file": "tools/mixer_devices.py",
+  "old": "self.next = max([int(st.get(\"next\", 1))] + [n + 1 for n in numbers])",
+  "new": "self.next = int(st.get(\"next\", 1))"
+ },
+ {
+  "name": "an endpoint stored twice is accepted",
+  "file": "tools/mixer_devices.py",
+  "old": "if ep.number < 1 or ep.number in numbers:",
+  "new": "if ep.number < 1:"
+ },
+ {
+  "name": "every endpoint is active",
+  "file": "tools/mixer_devices.py",
+  "old": "\"active\": e.number in self.ports}",
+  "new": "\"active\": True}"
+ },
+ {
+  "name": "a present unsupported device isn't listed",
+  "file": "tools/mixer_devices.py",
+  "old": "            if ident not in self.devices:\n                out.append",
+  "new": "            if False:\n                out.append"
+ },
+ {
+  "name": "update says the opposite",
+  "file": "tools/mixer_devices.py",
+  "old": "return tuple(a != b for a, b in zip(before, after))",
+  "new": "return tuple(a == b for a, b in zip(before, after))"
+ },
+ {
+  "name": "an alias isn't checked",
+  "file": "tools/mixer_devices.py",
+  "old": "        text, why = TEXT.apply(text)\n        if why is not None:\n            return why\n        dev.alias = text",
+  "new": "        why = None\n        dev.alias = text"
+ },
+ {
+  "name": "the file is read every time",
+  "file": "tools/mixer_devices.py",
+  "old": "        if key == self.seen:\n            return False, None",
+  "new": "        if False:\n            return False, None"
+ },
+ {
+  "name": "a broken file is taken as read",
+  "file": "tools/mixer_devices.py",
+  "old": "            self.seen = ()            # try again next time\n",
+  "new": "            pass\n"
+ },
+ {
+  "name": "an unplug frees no ports for others",
+  "file": "tools/mixer_devices.py",
+  "old": "        self.pool.leave(ident)\n        self.pool.grow(lambda i: i in self.used)",
+  "new": "        self.pool.leave(ident)"
+ },
+ {
+  "name": "a report of another version is used",
+  "file": "tools/mixer_devices.py",
+  "old": "if not isinstance(report, dict) or report.get(\"version\") != REPORT_VERSION \\",
+  "new": "if not isinstance(report, dict) \\"
+ },
+ {
+  "name": "the window gets the endpoint, not its port",
+  "file": "tools/osc_mixer_server.py",
+  "old": "ports = {c: (self.port(v) if v else 0) for c, v in entries.items()}",
+  "new": "ports = {c: int(v) for c, v in entries.items()}"
+ },
+ {
+  "name": "an old state's port numbers are kept",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        if stale:\n            state.set_many(stale)",
+  "new": "        if False:\n            state.set_many(stale)"
+ },
+ {
+  "name": "new ports aren't pushed",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    if ports:\n        push_device_ports(state)",
+  "new": "    if False:\n        push_device_ports(state)"
+ },
+ {
+  "name": "no config/changed when the devices change",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    if config:\n        registry.broadcast(encode_message(f\"/{state.mixer_name}/{CONFIG_CHANGED}\", []))\n        log(\"Devices: \"",
+  "new": "    if False:\n        registry.broadcast(encode_message(f\"/{state.mixer_name}/{CONFIG_CHANGED}\", []))\n        log(\"Devices: \""
+ },
+ {
+  "name": "a new device isn't stored",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    if table:\n        state.set_branch(DEVICES_BRANCH, DEVICES.stored())",
+  "new": "    if False:\n        state.set_branch(DEVICES_BRANCH, DEVICES.stored())"
+ },
+ {
+  "name": "hidden channels count as routed",
+  "file": "tools/osc_mixer_server.py",
+  "old": "for ch in range(b.count)}",
+  "new": "for ch in range(b.n)}"
+ },
+ {
+  "name": "devd is told only on a new report",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    if force or ids != LAST_IN_USE:",
+  "new": "    if force:"
+ },
+ {
+  "name": "an alias isn't echoed",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        registry.broadcast(encode_message(f\"/{state.mixer_name}/{path}\", echo))\n",
+  "new": "        pass\n"
+ },
+ {
+  "name": "forget's cleared channels aren't echoed",
+  "file": "tools/osc_mixer_server.py",
+  "old": "                if MODEL.zones[zone].index(ix) is not None:\n                    registry.broadcast",
+  "new": "                if False:\n                    registry.broadcast"
+ },
+ {
+  "name": "forget doesn't clear the timecode source",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    if TIMECODE is not None and int(state.get(tc, default=0.0)) in dropped:",
+  "new": "    if False:"
+ },
+ {
+  "name": "devd isn't told to forget",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    DEVICE_SOURCE.forget(ident)\n",
+  "new": "    pass\n"
+ },
+ {
+  "name": "a snapshot's unknown endpoint refuses the recall",
+  "file": "tools/osc_mixer_server.py",
+  "old": "            applied, why = 0.0, None     # D1",
+  "new": "            applied = 0.0     # D1"
+ },
+ {
+  "name": "the timecode options don't follow the devices",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        system[TIMECODE_SETTING] = timecode_spec()\n",
+  "new": "        pass\n"
+ },
+ {
+  "name": "the decoder gets the endpoint, not its port",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        TIMECODE.select(device_port(applied))",
+  "new": "        TIMECODE.select(int(applied))"
+ },
+ {
+  "name": "colours link",
+  "file": "tools/osc_mixer_server.py",
+  "old": "option_labels=CHANNEL_COLORS, default=0.0)",
+  "new": "option_labels=CHANNEL_COLORS, default=0.0, linked=True)"
+ },
+ {
+  "name": "the config doesn't list the colour",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        order += [\"vgroup\", \"name\", \"color\"]",
+  "new": "        order += [\"vgroup\", \"name\"]"
+ }
+]

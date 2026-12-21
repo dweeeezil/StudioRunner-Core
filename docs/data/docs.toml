@@ -377,6 +377,12 @@ state = "superseded"
 about = "PetaLinux on WSL2 (replaced by the EDF VM)"
 
 [[doc]]
+path = "docs/devices_controller_spec_2026-12-21.md"
+role = "reference"
+state = "current"
+about = "Devices, endpoints and channel colours, for whoever builds a controller"
+
+[[doc]]
 path = "docs/timecode_controller_spec_2026-11-18.md"
 role = "reference"
 state = "current"

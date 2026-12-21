@@ -6,6 +6,8 @@
 
 **Firmware state:** the reference server implements this contract, with a simulated timecode source (§8). The board's image with the decoder isn't built yet.
 
+**Since D1 (2026-12-21):** the source's options are **input endpoints**, one channel of one device, labelled "Device · channel" ("Network (AVB) · 1"), not the fixed ports listed below (`devices_controller_spec_2026-12-21.md`). Nothing else changes for a controller that takes the options from the config, as §1 says to; the list can change on `config/changed`.
+
 ---
 
 ## 1. Discovery

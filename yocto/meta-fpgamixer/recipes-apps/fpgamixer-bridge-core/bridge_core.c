@@ -71,7 +71,7 @@ static int fmt_ok(snd_pcm_format_t f)
 {
 	return f == SND_PCM_FORMAT_S24_LE || f == SND_PCM_FORMAT_S24_3LE ||
 	       f == SND_PCM_FORMAT_S24_3BE || f == SND_PCM_FORMAT_S32_BE ||
-	       f == SND_PCM_FORMAT_S32_LE;
+	       f == SND_PCM_FORMAT_S32_LE || f == SND_PCM_FORMAT_S16_LE;
 }
 
 /* in (fmt) -> int32 holding 24-bit audio (the S24_LE layout) */
@@ -82,6 +82,7 @@ static void unpack(const void *in, snd_pcm_format_t fmt, int32_t *out, size_t sa
 	case SND_PCM_FORMAT_S24_3BE: s24_3be_to_s32(in, out, samples); break;
 	case SND_PCM_FORMAT_S32_BE:  s32be_to_s32(in, out, samples); break;
 	case SND_PCM_FORMAT_S32_LE:  s32le_to_s32(in, out, samples); break;
+	case SND_PCM_FORMAT_S16_LE:  s16le_to_s32(in, out, samples); break;
 	default: s24le_to_s32(in, out, samples); break; /* S24_LE: sign from bit 23 */
 	}
 }
@@ -94,6 +95,7 @@ static void pack(const int32_t *in, void *out, snd_pcm_format_t fmt, size_t samp
 	case SND_PCM_FORMAT_S24_3BE: s32_to_s24_3be(in, out, samples); break;
 	case SND_PCM_FORMAT_S32_BE:  s32_to_s32be(in, out, samples); break;
 	case SND_PCM_FORMAT_S32_LE:  s32_to_s32le(in, out, samples); break;
+	case SND_PCM_FORMAT_S16_LE:  s32_to_s16le(in, out, samples); break;
 	default: memcpy(out, in, samples * 4); break;
 	}
 }
@@ -120,14 +122,24 @@ static unsigned int play_ch(const struct bridge_dir *d)
 	return d->play_channels ? d->play_channels : d->channels;
 }
 
-static int open_pcm(snd_pcm_t **h, const struct bridge_dir *d, const char *dev,
-		    snd_pcm_stream_t dir, snd_pcm_format_t fmt, unsigned int channels,
+static unsigned int cap_rate(const struct bridge_dir *d)
+{
+	return d->cap_rate ? d->cap_rate : d->rate;
+}
+
+static unsigned int play_rate(const struct bridge_dir *d)
+{
+	return d->play_rate ? d->play_rate : d->rate;
+}
+
+static int open_pcm(snd_pcm_t **h, const char *dev, snd_pcm_stream_t dir,
+		    snd_pcm_format_t fmt, unsigned int channels, unsigned int want_rate,
 		    snd_pcm_uframes_t *period, snd_pcm_uframes_t *buffer)
 {
 	snd_pcm_hw_params_t *hw;
 	snd_pcm_sw_params_t *sw;
 	const char *what = dir == SND_PCM_STREAM_PLAYBACK ? "playback" : "capture";
-	unsigned int rate = d->rate;
+	unsigned int rate = want_rate;
 	int err;
 
 	if ((err = snd_pcm_open(h, dev, dir, SND_PCM_NONBLOCK)) < 0) {
@@ -156,8 +168,8 @@ static int open_pcm(snd_pcm_t **h, const struct bridge_dir *d, const char *dev,
 	}
 	snd_pcm_hw_params_get_period_size(hw, period, NULL);
 	snd_pcm_hw_params_get_buffer_size(hw, buffer);
-	if (rate != d->rate)
-		bridge_log("%s %s: rate %u, not %u", what, dev, rate, d->rate);
+	if (rate != want_rate)
+		bridge_log("%s %s: rate %u, not %u", what, dev, rate, want_rate);
 
 	snd_pcm_sw_params_alloca(&sw);
 	snd_pcm_sw_params_current(*h, sw);
@@ -236,7 +248,9 @@ void *bridge_run(void *arg)
 	const struct bridge_servo *sv = d->servo;
 	const struct bridge_rate *rs = d->resampler;
 	const unsigned int cch = d->channels, pch = play_ch(d);
-	const unsigned int mch = cch < pch ? cch : pch;     /* carried (and resampled) */
+	const unsigned int wide_ch = cch < pch ? cch : pch;
+	const unsigned int mch = d->carry && d->carry < wide_ch ? d->carry : wide_ch;   /* carried (and resampled) */
+	const unsigned int crate = cap_rate(d), prate = play_rate(d);
 	snd_pcm_t *cap = NULL, *play = NULL;
 	snd_pcm_uframes_t cp = d->period, cb = d->period * d->periods;
 	snd_pcm_uframes_t pp = d->period, pb = d->period * d->periods;
@@ -256,8 +270,12 @@ void *bridge_run(void *arg)
 		bridge_log("%s: unsupported format", d->name);
 		goto fail;
 	}
-	if (open_pcm(&cap, d, d->cap_dev, SND_PCM_STREAM_CAPTURE, d->cap_fmt, cch, &cp, &cb) < 0 ||
-	    open_pcm(&play, d, d->play_dev, SND_PCM_STREAM_PLAYBACK, d->play_fmt, pch, &pp, &pb) < 0)
+	if (crate != prate && !rs) {
+		bridge_log("%s: rates %u and %u need a rate stage", d->name, crate, prate);
+		goto fail;
+	}
+	if (open_pcm(&cap, d->cap_dev, SND_PCM_STREAM_CAPTURE, d->cap_fmt, cch, crate, &cp, &cb) < 0 ||
+	    open_pcm(&play, d->play_dev, SND_PCM_STREAM_PLAYBACK, d->play_fmt, pch, prate, &pp, &pb) < 0)
 		goto fail;
 	if (cp != pp)
 		bridge_log("%s: capture period %lu != playback period %lu", d->name, cp, pp);
@@ -273,7 +291,7 @@ void *bridge_run(void *arg)
 	}
 
 	/* capture -> mid (cch) -> narrow (mch) -> [rate] -> rated (mch) -> wide (pch) -> out */
-	max_out = rs ? BRIDGE_RATE_MAX_OUT((long)cp) : (long)cp;
+	max_out = rs ? BRIDGE_RATE_MAX_OUT((long)((double)cp * prate / crate) + 1) : (long)cp;
 	inbuf  = malloc(cp * cch * 4);
 	mid    = malloc(cp * cch * sizeof(int32_t));
 	narrow = malloc(cp * mch * sizeof(int32_t));

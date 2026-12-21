@@ -13,7 +13,7 @@ import random
 import unittest
 
 import osc_stress as st
-from test_osc_mixer_server import ServerCase
+from test_osc_mixer_server import ServerCase, ep
 
 
 def config(n=4, values=None):
@@ -52,17 +52,30 @@ class ProtectedSets(unittest.TestCase):
         self.assertIn("outputChannel/0/destination", paths)
         self.assertNotIn("outputChannel/0/name", paths)     # names never reach the audio
 
+    def test_speakers_are_a_usb_host_devices_outputs(self):
+        """D1: with a devices block, the speaker outputs are the USB host
+        devices' output endpoints, whatever they're called."""
+        c = config(values={"outputChannel/0/destination": 37.0, "outputChannel/1/destination": 9.0})
+        c["modules"]["destination"] = {"type": "enum", "default": 0.0, "options": [0.0, 9.0, 37.0],
+                                       "optionLabels": ["None", "Computer (USB) \u00b7 1", "Rack \u00b7 Out 1"]}
+        c["devices"] = [{"id": "computer", "kind": "usbDevice", "outputs": [{"endpoint": 9}]},
+                        {"id": "x", "kind": "usbHost", "outputs": [{"endpoint": 37}, {"endpoint": 38}]}]
+        m = st.Mixer(c)
+        self.assertEqual((m.speakers, m.dests), ({37.0, 38.0}, [0.0, 9.0, 37.0]))
+        self.assertEqual(st.protected_sets(m, None, allow_analog=False)["outputChannel"], {0})
+
 
 class StressRun(ServerCase):
-    """A null path in -> bus -> out 1, a 'speaker' on output 3 (Analog 1),
-    input 4 grouped with the speaker's input 3."""
+    """A null path in -> bus -> out 1, a 'speaker' on output 3 (the USB host
+    interface's output 1: today's Analog 1), input 4 grouped with the
+    speaker's input 3. Endpoints: the simulator's (D1, ep())."""
 
     def setUp(self):
         super().setUp()
         c = self.tcp()
-        for addr, v in (("/mixer/set/inputChannel/0/source", 13.0),        # AVB 1
-                        ("/mixer/set/outputChannel/0/destination", 13.0),
-                        ("/mixer/set/outputChannel/2/destination", 1.0),   # Analog 1
+        for addr, v in (("/mixer/set/inputChannel/0/source", float(ep(13))),               # AVB 1
+                        ("/mixer/set/outputChannel/0/destination", float(ep(13, out=True))),
+                        ("/mixer/set/outputChannel/2/destination", float(ep(1, out=True))),  # Analog 1
                         ("/mixer/set/inputChannel/2/vgroup", 7.0),
                         ("/mixer/set/inputChannel/3/vgroup", 7.0)):
             self.roundtrip(c, addr, v)
@@ -96,15 +109,16 @@ class StressRun(ServerCase):
         self.assertEqual(after["values"], before["values"])      # the mix as it was
 
     def test_never_an_analog_destination_unless_allowed(self):
-        """Speaker safety: no draw ever patches an output to an Analog port,
-        or to a port a protected output holds."""
+        """Speaker safety: no draw ever patches an output to a USB host
+        device's output (today's Analog ports), or to one a protected output holds."""
         link = self.tcp()
         for allow, expect_analog in ((False, False), (True, True)):
             s = st.Stress(link, random.Random(5), (0, 0, 0), allow_analog=allow, log=lambda m: None)
             dests = [v for p, v in (s.random_change() for _ in range(4000)) if p.endswith("/destination")]
-            labels = {s.m.ports[int(v)] for v in dests}
-            self.assertEqual(any(l.startswith("Analog") for l in labels), expect_analog, labels)
-            self.assertNotIn("AVB 1", labels)                       # held by the protected output 1
+            labels = {s.m.labels[v] for v in dests}
+            self.assertEqual(any(l.startswith("Sim USB Interface") for l in labels), expect_analog, labels)
+            self.assertNotIn("Network (AVB) \u00b7 1", labels)      # held by the protected output 1
+            self.assertGreater(len(labels), 10)
             if not allow:                                           # protected outputs: only names change
                 touched = {p for p, _v in (s.random_change() for _ in range(2000))
                            if p.startswith(("outputChannel/0/", "outputChannel/2/"))}

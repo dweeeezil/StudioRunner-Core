@@ -231,6 +231,16 @@
     "image": "p15a-sources-20261008"
    },
    {
+    "id": "channel-colors",
+    "name": "Channel colours (a fixed, named palette)",
+    "area": "control",
+    "phase": "D1",
+    "status": "built",
+    "since": "2026-12-21",
+    "evidence": "docs/discovery_proposal_2026-12-15.md",
+    "notes": "In the server and its simulator, tested; the app's side is the user's (docs/devices_controller_spec_2026-12-21.md). Not yet on the board."
+   },
+   {
     "id": "channel-sources",
     "name": "I/O patch (any port to any channel) and runtime channel counts",
     "area": "core",
@@ -339,8 +349,10 @@
     "name": "Device discovery: real device names, routing by device, a port pool, 48 x 32 x 32",
     "area": "control",
     "phase": "D",
-    "status": "planned",
-    "evidence": "docs/discovery_proposal_2026-12-15.md"
+    "status": "wip",
+    "since": "2026-12-21",
+    "evidence": "docs/discovery_proposal_2026-12-15.md",
+    "notes": "D1 (software on today's bitstream) is built and tested off the board: devd, any class-compliant USB device, endpoints, the devices API, the simulator's devices. Not yet on the board; D2-D6 not started."
    },
    {
     "id": "delay",
@@ -812,7 +824,8 @@
      "source",
      "inserts",
      "vgroup",
-     "name"
+     "name",
+     "color"
     ]
    },
    {
@@ -833,7 +846,8 @@
      "level",
      "inserts",
      "vgroup",
-     "name"
+     "name",
+     "color"
     ]
    },
    {
@@ -855,7 +869,8 @@
      "destination",
      "inserts",
      "vgroup",
-     "name"
+     "name",
+     "color"
     ]
    },
    {
@@ -1629,6 +1644,12 @@
     "about": "PetaLinux on WSL2 (replaced by the EDF VM)"
    },
    {
+    "path": "docs/devices_controller_spec_2026-12-21.md",
+    "role": "reference",
+    "state": "current",
+    "about": "Devices, endpoints and channel colours, for whoever builds a controller"
+   },
+   {
     "path": "docs/timecode_controller_spec_2026-11-18.md",
     "role": "reference",
     "state": "current",
@@ -1688,7 +1709,7 @@
     "kind": "work",
     "title": "Dynamics step C: simulate, test and build the image (paused 2026-12-15 for discovery)",
     "ref": "docs/dynamics_proposal_2026-11-22.md",
-    "about": "Router keys, pool 2 and the server are written (on main since PR #12) but never simulated or tested. Since it, three server tests fail on main (test_osc_mixer_server: Config.test_shape_matches_the_mocks_standard_profile, Metering.test_rate_is_clamped, Inserts.test_refusals_change_nothing_and_answer_only_the_requester; all pass on a85d1d7, just before). Next: those, the regressions, the Python tests (test_mixer_dyn and the others in sec. 11.3), mutants, a Vivado check, then an image. The fpgamixer-osc recipe must install mixer_dyn.py: without it the server on this branch and on main doesn't start on a card. Images until then take the four server files from a1614d1."
+    "about": "Router keys, pool 2 and the server are written (on main since PR #12) but never simulated or tested. Made safe for cards 2026-12-21 (sec. 11.5): the server takes the insert pools the bitstream has, so on eq2 / tc1 it offers gain and eq as before; mixer_dyn.py is installed; all server tests pass again. Next: the Python tests (test_mixer_dyn and the others in sec. 11.3), mutants, a Vivado check, then an image."
    },
    {
     "id": "t5-controller-checks",

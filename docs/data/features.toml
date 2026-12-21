@@ -156,6 +156,16 @@ evidence = "docs/phase14_status_2026-10-08.md"
 image = "p15a-sources-20261008"
 
 [[feature]]
+id = "channel-colors"
+name = "Channel colours (a fixed, named palette)"
+area = "control"
+phase = "D1"
+status = "built"
+since = 2026-12-21
+evidence = "docs/discovery_proposal_2026-12-15.md"
+notes = "In the server and its simulator, tested; the app's side is the user's (docs/devices_controller_spec_2026-12-21.md). Not yet on the board."
+
+[[feature]]
 id = "channel-sources"
 name = "I/O patch (any port to any channel) and runtime channel counts"
 area = "core"
@@ -264,8 +274,10 @@ id = "discovery"
 name = "Device discovery: real device names, routing by device, a port pool, 48 x 32 x 32"
 area = "control"
 phase = "D"
-status = "planned"
+status = "wip"
+since = 2026-12-21
 evidence = "docs/discovery_proposal_2026-12-15.md"
+notes = "D1 (software on today's bitstream) is built and tested off the board: devd, any class-compliant USB device, endpoints, the devices API, the simulator's devices. Not yet on the board; D2-D6 not started."
 
 [[feature]]
 id = "delay"

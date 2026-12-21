@@ -1,0 +1,21 @@
+[Unit]
+Description=FPGAmixer device discovery (sound devices, their ports, their bridges)
+Documentation=file:///usr/lib/fpgamixer/devd.py
+# The sound cards the kernel already has are found by the first scan; later
+# ones by their events. The bridges it starts are fpgamixer-usbhost-bridge@*.
+After=sound.target
+
+[Service]
+Type=simple
+# Root: usbfs (the channel names' strings) and systemctl (the bridges).
+ExecStart=/usr/bin/python3 /usr/lib/fpgamixer/devd.py
+# Creates /var/lib/fpgamixer (its memory: devd.json). /run/fpgamixer is
+# shared with the AVB services, so it is made by devd, not RuntimeDirectory
+# (which would remove it when devd stops).
+StateDirectory=fpgamixer
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

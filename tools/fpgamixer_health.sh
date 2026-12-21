@@ -15,9 +15,14 @@ LIB=/usr/lib/fpgamixer
 echo "== $(hostname) $(date -u +%Y-%m-%dT%H:%M:%SZ), up $(cut -d' ' -f1 /proc/uptime | cut -d. -f1) s, $(cat "$LIB/VERSION" 2>/dev/null)"
 echo "== load $(cut -d' ' -f1-3 /proc/loadavg), mem free $(awk '/MemAvailable/ {print int($2/1024) " MB"}' /proc/meminfo)"
 
+# The USB host bridges: one instance per USB device with ports, started by
+# fpgamixer-devd (D1); none while no device has ports.
+usbhost=$(systemctl list-units --all --plain --no-legend 'fpgamixer-usbhost-bridge@*' 2>/dev/null |
+          awk '{ sub(/\.service$/, "", $1); print $1 }')
+
 echo "== services (state, restarts since boot)"
 for u in fpgamixer-osc fpgamixer-ptp4l fpgamixer-phc2sys fpgamixer-mediaclock \
-         fpgamixer-usb-gadget fpgamixer-usb-bridge fpgamixer-usbhost-bridge \
+         fpgamixer-usb-gadget fpgamixer-usb-bridge fpgamixer-devd $usbhost \
          fpgamixer-avb-net fpgamixer-avb-entity fpgamixer-avb-engine; do
     s=$(systemctl show "$u" -p ActiveState -p SubState -p NRestarts 2>/dev/null |
         tr '\n' ' ' | sed "s/ActiveState=//; s/SubState=//; s/NRestarts=/restarts /")
@@ -49,15 +54,16 @@ echo "== bridges (latest status line per direction: cumulative since the process
 # A direction that moved nothing in its last 10 s is flagged (H-F5: the AVB
 # talker's stall showed only as climbing "coarse fixes").
 stopped=
-for u in fpgamixer-usb-bridge fpgamixer-usbhost-bridge fpgamixer-avb-engine; do
+[ -n "$usbhost" ] || echo "  fpgamixer-usbhost-bridge@*: none running (no USB device has ports)"
+for u in fpgamixer-usb-bridge $usbhost fpgamixer-avb-engine; do
     l=$(journalctl -u "$u" -b -n 400 --no-pager -o cat 2>/dev/null | grep 'xruns' |
         awk '{ d = $1 " " $2; last[d] = $0; if (!(d in seen)) { seen[d] = 1; order[n++] = d } }
              END { for (i = 0; i < n; i++) { s = last[order[i]]
                                              print "    " s (s ~ /: 0 frames\/s/ ? "   <== NOT MOVING" : "") } }')
     echo "  $u:"
     if [ -z "$l" ]; then
-        # no status line yet: say what it last said (e.g. the USB host bridge
-        # "interface 'M2' not present; waiting for it")
+        # no status line yet: say what it last said (e.g. a USB host bridge
+        # "card '4' gone; stopping")
         w=$(journalctl -u "$u" -b -n 400 --no-pager -o cat 2>/dev/null | tail -1)
         l="    no status line${w:+; its last line: $w}"
     fi

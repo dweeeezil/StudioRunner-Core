@@ -34,6 +34,31 @@ SIM_MAX_DB = 20.0 * math.log10(((1 << 17) - 1) / (1 << 16))   # the simulator's 
 XP = "/mixer/set/inputMatrix/{}_{}/level"
 
 
+def ep(port, out=False):
+    """D1: the endpoint the simulator's default devices give today's I/O port
+    `port` (1-4 the USB host interface, sim:interface; 5-12 the computer;
+    13-20 the network), as an input (or an output, out). Numbered in the
+    order the server first sees them (the computer, the network, then the
+    interface), each device's inputs then its outputs. Checked against the
+    config by Devices.test_the_default_devices_and_their_endpoints."""
+    if port <= 4:
+        return 33 + (port - 1) + (4 if out else 0)
+    if port <= 12:
+        return 1 + (port - 5) + (8 if out else 0)
+    return 17 + (port - 13) + (8 if out else 0)
+
+
+def sim_table(plugged=("sim:interface",), alias=None):
+    """The stored device table of a server that has seen the simulator's
+    `plugged` devices (for a STATE), aliases {id: text} given."""
+    from mixer_devices import DeviceTable, SimDevices
+    t = DeviceTable(log=lambda m: None)
+    t.update(SimDevices(plugged).report())
+    for ident, text in (alias or {}).items():
+        t.alias(ident, text)
+    return t.stored()
+
+
 def free_port(kind):
     s = socket.socket(socket.AF_INET, kind)
     s.bind(("127.0.0.1", 0))
@@ -611,7 +636,7 @@ class InProcess(unittest.TestCase):
 
     def test_gain_describe_shares_the_level_module(self):
         spec, modules = self.srv.GainBackend("inputChannel", None, 5, max_db=6.0).describe()
-        self.assertEqual((spec.kind, spec.count, spec.modules), ("channels", 5, ("level", "vgroup", "name")))
+        self.assertEqual((spec.kind, spec.count, spec.modules), ("channels", 5, ("level", "vgroup", "name", "color")))
         _mspec, mmodules = self.srv.MatrixBackend("inputMatrix", None, 5, 5, max_db=6.0).describe()
         self.assertEqual(modules["level"], mmodules["level"])     # one module (D77)
 
@@ -951,12 +976,21 @@ HARDWARE_TODAY_LEVEL = {"type": "float", "unit": "dB", "min": -90, "max": 6.02, 
                         "group": "level", "linked": True}
 VGROUP = {"type": "int", "min": 0, "max": 64, "default": 0, "group": "link"}   # Phase 14
 NAME = {"type": "string", "default": "", "maxLength": 32}                       # Phase 14
-PORT_LABELS = ([f"Analog {i}" for i in range(1, 5)] + [f"USB {i}" for i in range(1, 9)]
-               + [f"AVB {i}" for i in range(1, 9)])                            # Phase 15, CS4
+# D1: the patch's options are the simulator's default devices' endpoints, by device
+SIM_IN = ([(ep(p), f"Computer (USB) \u00b7 {p - 4}") for p in range(5, 13)]
+          + [(ep(p), f"Network (AVB) \u00b7 {p - 12}") for p in range(13, 21)]
+          + [(ep(p), f"Sim USB Interface \u00b7 Input {p}") for p in range(1, 5)])
+SIM_OUT = ([(ep(p, True), f"Computer (USB) \u00b7 {p - 4}") for p in range(5, 13)]
+           + [(ep(p, True), f"Network (AVB) \u00b7 {p - 12}") for p in range(13, 21)]
+           + [(ep(p, True), f"Sim USB Interface \u00b7 Output {p}") for p in range(1, 5)])
+PATCH_IN, PATCH_OUT = ({"type": "enum", "default": 0.0, "group": "patch",
+                        "options": [0.0] + [float(n) for n, _l in opts], "optionLabels": ["None"] + [l for _n, l in opts]}
+                       for opts in (SIM_IN, SIM_OUT))
 EQ_MODULES = ["eq_on"] + [f"eq_band{n}_{p}" for n in range(1, 9)
                           for p in ("on", "type", "freq", "gain", "q")]           # the EQ (2026-11-17)
-PATCH = {"type": "enum", "default": 0.0, "group": "patch",
-         "options": [float(v) for v in range(21)], "optionLabels": ["None"] + PORT_LABELS}
+# the dynamics pool's modules (mixer_dyn.module_specs), in order
+DYN_MODULES = ["dyn_on", "dyn_mode", "dyn_threshold", "dyn_ratio", "dyn_knee", "dyn_attack",
+               "dyn_hold", "dyn_release", "dyn_range", "dyn_makeup", "dyn_key", "dyn_key_hpf"]
 
 
 class Config(ServerCase):
@@ -982,22 +1016,24 @@ class Config(ServerCase):
         diagonals and every channel level at 0 dB."""
         d = self.config(self.tcp())
         self.assertEqual(set(d), {"schemaVersion", "deviceName", "firmware", "sampleRate", "zones",
-                                  "modules", "system", "values", "capabilities", "inserts"})
-        self.assertEqual(d["capabilities"], ["snapshots", "inserts"])      # Phase 14; LF8
-        self.assertEqual(d["inserts"], {"maxPerChannel": 8, "types": ["gain", "eq"], "delayFrames": 9})
-        ch = {"count": 4, "modules": ["level", "inserts", "vgroup", "name"]}   # vgroup, name: Phase 14
+                                  "modules", "system", "values", "capabilities", "inserts", "devices"})
+        self.assertEqual(d["capabilities"], ["snapshots", "inserts", "devices"])   # Phase 14; LF8; D1
+        self.assertEqual(d["inserts"], {"maxPerChannel": 8, "types": ["gain", "eq", "dyn"],
+                                        "delayFrames": 9})        # dyn: dynamics step C
+        ch = {"count": 4, "modules": ["level", "inserts", "vgroup", "name", "color"]}   # vgroup, name: Phase 14
         mx = {"rows": 4, "cols": 4, "modules": ["level"]}
         self.assertEqual(d["zones"], {"inputChannel": dict(ch, modules=["level", "source", "inserts",
-                                                                        "vgroup", "name"]),
+                                                                        "vgroup", "name", "color"]),
                                       "inputMatrix": mx, "busChannel": ch, "busMatrix": mx,
                                       "outputChannel": dict(ch, modules=["level", "destination", "inserts",
-                                                                         "vgroup", "name"]),  # Phase 15
+                                                                         "vgroup", "name", "color"]),  # Phase 15
                                       "gain": {"count": 32, "modules": ["gain_level"], "kind": "pool"},
-                                      "eq": {"count": 32, "modules": EQ_MODULES, "kind": "pool"}})
+                                      "eq": {"count": 32, "modules": EQ_MODULES, "kind": "pool"},
+                                      "dyn": {"count": 32, "modules": DYN_MODULES, "kind": "pool"}})
         self.assertEqual(list(d["zones"]), ["inputChannel", "inputMatrix", "busChannel",
-                                            "busMatrix", "outputChannel", "gain", "eq"])   # signal flow, then pools
-        self.assertEqual(set(d["modules"]), {"level", "vgroup", "name", "source", "destination",
-                                             "inserts", "gain_level"} | set(EQ_MODULES))
+                                            "busMatrix", "outputChannel", "gain", "eq", "dyn"])   # signal flow, then pools
+        self.assertEqual(set(d["modules"]), {"level", "vgroup", "name", "color", "source", "destination",
+                                             "inserts", "gain_level"} | set(EQ_MODULES) | set(DYN_MODULES))
         self.assertEqual(d["modules"]["eq_band1_type"]["optionLabels"],
                          ["Peak", "Low shelf", "High shelf", "High-pass", "Low-pass"])
         self.assertEqual((d["modules"]["eq_band5_freq"]["default"], d["modules"]["eq_band5_freq"]["unit"]),
@@ -1008,8 +1044,8 @@ class Config(ServerCase):
         self.assertEqual(d["modules"]["gain_level"]["group"], "gain")
         self.assertEqual(d["modules"]["name"], NAME)
         self.assertEqual(d["modules"]["vgroup"], VGROUP)                   # not linked itself
-        self.assertEqual(d["modules"]["source"], PATCH)                    # Phase 15
-        self.assertEqual(d["modules"]["destination"], PATCH)
+        self.assertEqual(d["modules"]["source"], PATCH_IN)                 # Phase 15; D1
+        self.assertEqual(d["modules"]["destination"], PATCH_OUT)
         self.assertEqual({k: d["system"][k] for k in ("inputCount", "busCount", "outputCount")},
                          {k: {"type": "int", "min": 1, "max": 4, "default": 4}
                           for k in ("inputCount", "busCount", "outputCount")})
@@ -1137,7 +1173,7 @@ class StateFromBeforeBuses(ServerCase):
             tree = json.load(f)
         self.assertEqual(tree["inputMatrix"]["1_0"], {"level": -6.0})   # the format didn't change
         self.assertEqual(set(tree), {"system", "inputMatrix", "inputChannel", "busChannel",
-                                     "busMatrix", "outputChannel"})
+                                     "busMatrix", "outputChannel", "devices"})
 
 
 class Metering(ServerCase):
@@ -1318,8 +1354,9 @@ class Timecode(TimecodeCase):
         self.assertIn("timecode", cfg["capabilities"])
         s = cfg["system"]["timecodeSource"]
         self.assertEqual((s["type"], s["default"]), ("enum", 0.0))
-        self.assertEqual(s["options"], [float(v) for v in range(21)])
-        self.assertEqual(s["optionLabels"][:2] + s["optionLabels"][-1:], ["Off", "Analog 1", "AVB 8"])
+        self.assertEqual(s["options"], [0.0] + [float(ep(p)) for p in list(range(5, 21)) + [1, 2, 3, 4]])
+        self.assertEqual(s["optionLabels"][:2] + s["optionLabels"][-1:],
+                         ["Off", "Computer (USB) \u00b7 1", "Sim USB Interface \u00b7 Input 4"])
         self.assertEqual(len(s["optionLabels"]), 21)
 
     def test_off_says_so(self):
@@ -1332,7 +1369,7 @@ class Timecode(TimecodeCase):
 
     def test_30_fps_frame_by_frame(self):
         c, u = self.tcp(), self.listener()
-        got = self.running(c, u, 1)
+        got = self.running(c, u, ep(1))
         self.assertGreater(len(got), 15)
         self.assertEqual({(a[2], a[3], a[6], a[7]) for a in got}, {(1, 0, 30.0, 0)})
         counts = [a[4] * 30 + a[5] for a in got]
@@ -1341,24 +1378,25 @@ class Timecode(TimecodeCase):
 
     def test_drop_frame(self):
         c, u = self.tcp(), self.listener()
-        got = self.running(c, u, 2)
+        got = self.running(c, u, ep(2))
         self.assertTrue(got)
         self.assertEqual((got[-1][2], got[-1][3], got[-1][7]), (0, 59, 1))
         self.assertAlmostEqual(got[-1][6], 29.97, places=3)
 
     def test_a_source_without_timecode(self):
         c, u = self.tcp(), self.listener()
-        self.assertEqual(self.running(c, u, 5), [])
+        self.assertEqual(self.running(c, u, ep(5)), [])
 
     def test_the_source_is_synced_between_controllers(self):
         a, b = self.tcp(), self.tcp()
+        self.get(b, "system/timecodeSource")                       # b is registered before a sets
         a.send_message(self.SOURCE, [6.0])
         self.assertEqual(b.read_message().args, [6.0])
         self.assertEqual(self.get(b, "system/timecodeSource"), 6.0)
 
     def test_a_source_it_doesnt_have_is_refused(self):
         c = self.tcp()
-        for bad in (21.0, -1.0, 2.5, "USB 1"):
+        for bad in (99.0, float(ep(5, out=True)), -1.0, 2.5, "USB 1"):    # an output isn't a source
             c.send_message(self.SOURCE, [bad])
             m = c.read_message()
             self.assertEqual((m.address, m.args[0]), ("/mixer/error", "system/timecodeSource"), bad)
@@ -1408,20 +1446,20 @@ class Timecode(TimecodeCase):
 
     def test_the_time_is_never_stored(self):
         c, u = self.tcp(), self.listener()
-        self.running(c, u, 1)
+        self.running(c, u, ep(1))
         time.sleep(0.5)                                            # the store's batch delay
         with open(os.path.join(self.dir, "state.json")) as f:
             stored = json.load(f)
-        self.assertEqual(stored["system"]["timecodeSource"], 1.0)
+        self.assertEqual(stored["system"]["timecodeSource"], float(ep(1)))
         self.assertEqual([k for k in stored["system"] if "imecode" in k], ["timecodeSource"])
 
 
 class TimecodeRestored(TimecodeCase):
-    STATE = {"system": {"deviceName": "mixer", "timecodeSource": 3.0}}
+    STATE = {"system": {"deviceName": "mixer", "timecodeSource": float(ep(3))}, "devices": sim_table()}
 
     def test_the_stored_source_runs_after_a_power_cycle(self):
         c, u = self.tcp(), self.listener()
-        self.assertEqual(self.get(c, "system/timecodeSource"), 3.0)
+        self.assertEqual(self.get(c, "system/timecodeSource"), float(ep(3)))
         c.send_message("/mixer/timecode/subscribe", [u.getsockname()[1]])
         got = [a for a in self.collect(u, 1.5) if a[1] == 2]
         self.assertTrue(got)
@@ -1429,7 +1467,7 @@ class TimecodeRestored(TimecodeCase):
 
 
 class TimecodeStoredBadValue(TimecodeCase):
-    STATE = {"system": {"deviceName": "mixer", "timecodeSource": 99.0}}
+    STATE = {"system": {"deviceName": "mixer", "timecodeSource": 99.0}, "devices": sim_table()}
 
     def test_a_bad_stored_source_means_off(self):
         c, u = self.tcp(), self.listener()
@@ -1770,14 +1808,61 @@ class ChannelNames(ServerCase):
         self.assertEqual((values["inputChannel/0/name"], values["inputChannel/1/name"]), ("Kick", ""))
 
 
+class ChannelColors(ServerCase):
+    """D1 (proposal sec. 13.3a): a colour per channel ('color', an enum of a
+    fixed, named palette, 0 = None), synced and stored like the name, never linked."""
+
+    PALETTE = ["None", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "White"]
+
+    def test_the_config_lists_it_on_every_channel_zone(self):
+        a = self.tcp()
+        a.send_message("/mixer/get/system/config")
+        d = json.loads(a.read_message().args[0])
+        self.assertEqual(d["modules"]["color"], {"type": "enum", "default": 0.0,
+                                                 "options": [float(v) for v in range(10)],
+                                                 "optionLabels": self.PALETTE})
+        for zone in ("inputChannel", "busChannel", "outputChannel"):
+            self.assertIn("color", d["zones"][zone]["modules"], zone)
+        for zone in ("inputMatrix", "busMatrix"):
+            self.assertNotIn("color", d["zones"][zone]["modules"], zone)
+
+    def test_set_echo_get_refusals(self):
+        a, b = self.tcp(), self.tcp()
+        self.get(b, "inputChannel/0/color")                         # b registered
+        for zone in ("inputChannel", "busChannel", "outputChannel"):
+            self.assertEqual(self.get(a, f"{zone}/1/color"), 0.0)   # none yet
+            self.assertEqual(self.roundtrip(a, f"/mixer/set/{zone}/1/color", 6), 6.0)   # Blue
+            self.assertEqual(b.read_message().args, [6.0])
+        for bad in (10, -1, 2.5, "Red"):
+            a.send_message("/mixer/set/busChannel/1/color", [bad])
+            m = a.read_message()
+            self.assertEqual((m.address, m.args[0]), ("/mixer/error", "busChannel/1/color"), repr(bad))
+        self.assertEqual(self.get(a, "busChannel/1/color"), 6.0)
+        a.send_message("/mixer/get/inputMatrix/0_0/color")
+        self.assertEqual(a.read_message().address, "/mixer/error")
+
+    def test_colors_dont_link_snapshots_carry_them_and_they_are_kept(self):
+        a = self.tcp()
+        for ch in (0, 1):
+            self.roundtrip(a, f"/mixer/set/inputChannel/{ch}/vgroup", 1)
+        self.roundtrip(a, "/mixer/set/inputChannel/0/color", 1)
+        self.assertEqual(self.get(a, "inputChannel/1/color"), 0.0)   # not linked
+        a.send_message("/mixer/snapshot/fetch")
+        values = json.loads(a.read_message().args[1])["values"]
+        self.assertEqual((values["inputChannel/0/color"], values["inputChannel/1/color"]), (1.0, 0.0))
+        time.sleep(0.5)                                              # the store's batch delay
+        with open(os.path.join(self.dir, "state.json")) as f:
+            self.assertEqual(json.load(f)["inputChannel"]["0"]["color"], 1.0)
+
+
 class Snapshots(ServerCase):
     """Phase 14 (standard "Snapshots"), end to end over TCP. The simulated
-    mixer is 4 x 4 x 4: 88 parameters (3 x 4 channels x level, vgroup, name,
-    inserts (LF8); 4 sources, 4 destinations (Phase 15); 2 x 16 crosspoints;
+    mixer is 4 x 4 x 4: 100 parameters (3 x 4 channels x level, vgroup, name,
+    color (D1), inserts (LF8); 4 sources, 4 destinations (Phase 15); 2 x 16 crosspoints;
     no pool slot in use, so none of theirs), reset state = identity
     matrices, 0 dB levels, no groups, no names, nothing patched, no inserts."""
 
-    N_PARAMS = 88
+    N_PARAMS = 100
 
     def pair(self):
         """Two controllers, both registered: a get is answered only once the
@@ -1991,7 +2076,8 @@ class Phase15Case(ServerCase):
 
 class IOPatch(Phase15Case):
     """Standard "I/O patch": source per input channel, destination per output
-    channel, 0 = None, ports 1-20 = Analog 1-4, USB 1-8, AVB 1-8."""
+    channel, 0 = None, else an endpoint (D1; ep() gives the simulator's for
+    today's ports 1-20 = Analog 1-4, USB 1-8, AVB 1-8)."""
 
     def test_a_blank_slate_then_sources_may_be_shared(self):
         a = self.tcp()
@@ -1999,16 +2085,16 @@ class IOPatch(Phase15Case):
             self.assertEqual(self.get(a, f"inputChannel/{ch}/source"), 0.0)
             self.assertEqual(self.get(a, f"outputChannel/{ch}/destination"), 0.0)
         self.assertNotIn("inputChannel/0/source", self.config(a)["values"])    # sparse: the default
-        self.assertEqual(self.echoes(a, "/mixer/set/inputChannel/0/source", 13),
-                         [("set/inputChannel/0/source", 13.0)])                # AVB 1
-        self.assertEqual(self.echoes(a, "/mixer/set/inputChannel/2/source", 13),
-                         [("set/inputChannel/2/source", 13.0)])                # shared: nothing moves
-        self.assertEqual(self.get(a, "inputChannel/0/source"), 13.0)
-        self.assertEqual(self.config(a)["values"]["inputChannel/2/source"], 13.0)
+        self.assertEqual(self.echoes(a, "/mixer/set/inputChannel/0/source", ep(13)),
+                         [("set/inputChannel/0/source", float(ep(13)))])       # AVB 1
+        self.assertEqual(self.echoes(a, "/mixer/set/inputChannel/2/source", ep(13)),
+                         [("set/inputChannel/2/source", float(ep(13)))])       # shared: nothing moves
+        self.assertEqual(self.get(a, "inputChannel/0/source"), float(ep(13)))
+        self.assertEqual(self.config(a)["values"]["inputChannel/2/source"], float(ep(13)))
 
     def test_values_outside_the_options_are_refused(self):
         a = self.tcp()
-        for bad in (21, 2.5, -1, "AVB 1"):
+        for bad in (99, ep(13, out=True), 2.5, -1, "AVB 1"):                  # an output isn't a source
             a.send_message("/mixer/set/inputChannel/1/source", [bad])
             self.error(a, "inputChannel/1/source")
         self.assertEqual(self.get(a, "inputChannel/1/source"), 0.0)
@@ -2016,21 +2102,24 @@ class IOPatch(Phase15Case):
         self.error(a, "busChannel/0/source")
         a.send_message("/mixer/get/inputChannel/0/destination")
         self.error(a, "inputChannel/0/destination")
+        a.send_message("/mixer/set/outputChannel/1/destination", [ep(13)])     # nor an input a destination
+        self.error(a, "outputChannel/1/destination")
 
     def test_a_taken_destination_moves_and_both_changes_are_echoed(self):
         a, b = self.pair()
-        self.assertEqual(self.echoes(a, "/mixer/set/outputChannel/0/destination", 7),
-                         [("set/outputChannel/0/destination", 7.0)])
+        usb3 = ep(7, out=True)
+        self.assertEqual(self.echoes(a, "/mixer/set/outputChannel/0/destination", usb3),
+                         [("set/outputChannel/0/destination", float(usb3))])
         b.read_message()
-        got = self.echoes(a, "/mixer/set/outputChannel/2/destination", 7)     # USB 3, held by 0
-        self.assertEqual(got, [("set/outputChannel/2/destination", 7.0),
+        got = self.echoes(a, "/mixer/set/outputChannel/2/destination", usb3)  # USB 3, held by 0
+        self.assertEqual(got, [("set/outputChannel/2/destination", float(usb3)),
                                ("set/outputChannel/0/destination", 0.0)])     # requested first
         self.assertEqual([(m.address, m.args[0]) for m in (b.read_message(), b.read_message())],
-                         [("/mixer/set/outputChannel/2/destination", 7.0),
+                         [("/mixer/set/outputChannel/2/destination", float(usb3)),
                           ("/mixer/set/outputChannel/0/destination", 0.0)])
         self.assertEqual(self.get(a, "outputChannel/0/destination"), 0.0)
-        self.assertEqual(self.echoes(a, "/mixer/set/outputChannel/2/destination", 7),
-                         [("set/outputChannel/2/destination", 7.0)])          # its own: nothing moves
+        self.assertEqual(self.echoes(a, "/mixer/set/outputChannel/2/destination", usb3),
+                         [("set/outputChannel/2/destination", float(usb3))])  # its own: nothing moves
         self.assertEqual(self.echoes(a, "/mixer/set/outputChannel/1/destination", 0),
                          [("set/outputChannel/1/destination", 0.0)])          # None is never taken
         self.assertEqual(self.echoes(a, "/mixer/set/outputChannel/3/destination", 0),
@@ -2041,34 +2130,345 @@ class IOPatch(Phase15Case):
         for ch in (0, 1):
             self.roundtrip(a, f"/mixer/set/outputChannel/{ch}/vgroup", 3)
             self.roundtrip(a, f"/mixer/set/inputChannel/{ch}/vgroup", 3)
-        self.assertEqual(self.echoes(a, "/mixer/set/outputChannel/0/destination", 5),
-                         [("set/outputChannel/0/destination", 5.0)])
-        self.assertEqual(self.echoes(a, "/mixer/set/inputChannel/1/source", 6),
-                         [("set/inputChannel/1/source", 6.0)])
+        self.assertEqual(self.echoes(a, "/mixer/set/outputChannel/0/destination", ep(5, out=True)),
+                         [("set/outputChannel/0/destination", float(ep(5, out=True)))])
+        self.assertEqual(self.echoes(a, "/mixer/set/inputChannel/1/source", ep(6)),
+                         [("set/inputChannel/1/source", float(ep(6)))])
 
     def test_snapshots_carry_the_patch_and_a_recall_keeps_outputs_unique(self):
         a = self.tcp()
-        self.roundtrip(a, "/mixer/set/inputChannel/1/source", 14.0)
-        self.roundtrip(a, "/mixer/set/outputChannel/3/destination", 9.0)
+        avb2, usb5, an2 = float(ep(14)), float(ep(9, out=True)), float(ep(2, out=True))
+        self.roundtrip(a, "/mixer/set/inputChannel/1/source", avb2)
+        self.roundtrip(a, "/mixer/set/outputChannel/3/destination", usb5)
         a.send_message("/mixer/snapshot/save", ["Gig"])
         a.read_message()
         self.roundtrip(a, "/mixer/set/inputChannel/1/source", 0.0)
-        self.roundtrip(a, "/mixer/set/outputChannel/3/destination", 2.0)
+        self.roundtrip(a, "/mixer/set/outputChannel/3/destination", an2)
         a.send_message("/mixer/snapshot/load", ["Gig"])
         got = dict(self.drain(a))
         self.assertEqual((got["set/inputChannel/1/source"], got["set/outputChannel/3/destination"]),
-                         (14.0, 9.0))
+                         (avb2, usb5))
         # a hand-made snapshot that puts outputs 0 and 1 on USB 5, which output 3 holds
-        self.roundtrip(a, "/mixer/set/outputChannel/3/destination", 9.0)
-        doc = {"snapshotVersion": 1, "values": {"outputChannel/0/destination": 9.0,
-                                                "outputChannel/1/destination": 9.0}}
+        self.roundtrip(a, "/mixer/set/outputChannel/3/destination", usb5)
+        doc = {"snapshotVersion": 1, "values": {"outputChannel/0/destination": usb5,
+                                                "outputChannel/1/destination": usb5}}
         a.send_message("/mixer/snapshot/apply", [json.dumps(doc)])
         got = dict(self.drain(a))
         self.assertEqual({k: v for k, v in got.items() if "destination" in k},
-                         {"set/outputChannel/1/destination": 9.0,
+                         {"set/outputChannel/1/destination": usb5,
                           "set/outputChannel/3/destination": 0.0})   # 0 was set, then taken by 1
         self.assertEqual([self.get(a, f"outputChannel/{ch}/destination") for ch in range(4)],
-                         [0.0, 9.0, 0.0, 0.0])
+                         [0.0, usb5, 0.0, 0.0])
+
+
+class Devices(Phase15Case):
+    """D1 (standard "Devices"): the config's devices block, the simulator's
+    made-up devices plugged and unplugged, device/alias, /label, /forget."""
+
+    def devices(self, link):
+        return {d["id"]: d for d in self.config(link)["devices"]}
+
+    def send(self, link, address, *args):
+        link.send_message(address, list(args))
+
+    def changed(self, *links):
+        for link in links:
+            self.assertEqual(link.read_message().address, "/mixer/config/changed")
+
+    def test_the_default_devices_and_their_endpoints(self):
+        a = self.tcp()
+        c = self.config(a)
+        self.assertIn("devices", c["capabilities"])
+        d = {x["id"]: x for x in c["devices"]}
+        self.assertEqual(list(d), ["computer", "network", "sim:interface"])
+        for ident, ports in (("computer", range(5, 13)), ("network", range(13, 21)), ("sim:interface", range(1, 5))):
+            self.assertEqual([e["endpoint"] for e in d[ident]["inputs"]], [ep(p) for p in ports], ident)
+            self.assertEqual([e["endpoint"] for e in d[ident]["outputs"]], [ep(p, out=True) for p in ports], ident)
+            self.assertTrue(all(e["active"] for k in ("inputs", "outputs") for e in d[ident][k]), ident)
+        self.assertEqual({k: d["sim:interface"][k] for k in ("kind", "name", "alias", "state", "supported",
+                                                             "clock", "room")},
+                         {"kind": "usbHost", "name": "Sim USB Interface", "alias": "", "state": "connected",
+                          "supported": True, "clock": {"mode": "resampled"}, "room": "ok"})
+        self.assertEqual(d["network"]["inputs"][0], {"endpoint": ep(13), "label": "1", "ownLabel": "1",
+                                                      "active": True})
+        src, dst = c["modules"]["source"], c["modules"]["destination"]
+        self.assertEqual(len(src["options"]), 21)
+        self.assertEqual(src["optionLabels"][src["options"].index(float(ep(13)))], "Network (AVB) \u00b7 1")
+        self.assertEqual(dst["optionLabels"][-1], "Sim USB Interface \u00b7 Output 4")
+        self.assertEqual(sorted(src["options"][1:] + dst["options"][1:]), [float(n) for n in range(1, 41)])
+
+    def test_plugging_and_unplugging(self):
+        a, b = self.pair()
+        self.send(a, "/mixer/sim/plug", "sim:big")
+        self.changed(a, b)
+        big = self.devices(a)["sim:big"]
+        self.assertEqual((big["state"], big["room"], len(big["inputs"]), len(big["outputs"])),
+                         ("connected", "none", 20, 20))
+        self.assertFalse(any(e["active"] for e in big["inputs"] + big["outputs"]))
+        first = big["inputs"][0]["endpoint"]
+        self.assertEqual(first, 41)
+        self.assertEqual(self.roundtrip(a, "/mixer/set/inputChannel/0/source", first), float(first))
+        b.read_message()
+        self.send(a, "/mixer/sim/unplug", "sim:interface")
+        self.changed(a, b)
+        d = self.devices(a)
+        self.assertEqual(d["sim:interface"]["state"], "missing")
+        self.assertFalse(any(e["active"] for e in d["sim:interface"]["inputs"]))
+        self.assertNotIn("clock", d["sim:interface"])
+        self.assertEqual(d["sim:big"]["room"], "short")                            # the freed ports
+        self.assertEqual([e["active"] for e in d["sim:big"]["inputs"][:5]], [True] * 4 + [False])
+        self.assertIn(float(ep(1)), self.config(a)["modules"]["source"]["options"])  # still pickable
+        self.assertEqual(self.get(a, "inputChannel/0/source"), float(first))
+        self.send(a, "/mixer/sim/plug", "sim:interface")
+        self.changed(a, b)
+        d = self.devices(a)
+        self.assertEqual(([e["endpoint"] for e in d["sim:interface"]["inputs"]], d["sim:interface"]["room"]),
+                         ([ep(p) for p in range(1, 5)], "none"))                    # same numbers; big kept its ports
+
+    def test_alias_and_label(self):
+        a, b = self.pair()
+        self.send(a, "/mixer/device/alias", "sim:interface", "Drum rack")
+        want = [("device/alias", ["sim:interface", "Drum rack"]), ("config/changed", [])]
+        self.assertEqual(self.drain(a), want)
+        self.assertEqual([(m.address, m.args) for m in (b.read_message(), b.read_message())],
+                         [("/mixer/device/alias", ["sim:interface", "Drum rack"]), ("/mixer/config/changed", [])])
+        self.send(a, "/mixer/device/label", ep(1), "Kick")
+        self.assertEqual(self.drain(a), [("device/label", [ep(1), "Kick"]), ("config/changed", [])])
+        self.send(a, "/mixer/device/label", float(ep(2)), "Snare")                   # a whole float will do
+        self.assertEqual(self.drain(a)[0], ("device/label", [ep(2), "Snare"]))
+        c = self.config(a)
+        dev = {x["id"]: x for x in c["devices"]}["sim:interface"]
+        self.assertEqual((dev["alias"], dev["name"]), ("Drum rack", "Sim USB Interface"))
+        self.assertEqual(dev["inputs"][0], {"endpoint": ep(1), "label": "Kick", "ownLabel": "Input 1", "active": True})
+        src = c["modules"]["source"]
+        self.assertEqual(src["optionLabels"][src["options"].index(float(ep(1)))], "Drum rack \u00b7 Kick")
+        self.send(a, "/mixer/device/alias", "sim:interface", "")
+        self.send(a, "/mixer/device/label", ep(1), "")
+        self.drain(a)
+        src = self.config(a)["modules"]["source"]
+        self.assertEqual(src["optionLabels"][src["options"].index(float(ep(1)))], "Sim USB Interface \u00b7 Input 1")
+        for address, args, path in (("/mixer/device/alias", ["usb:nope", "x"], "device/alias"),
+                                    ("/mixer/device/alias", ["sim:interface", "x" * 33], "device/alias"),
+                                    ("/mixer/device/alias", ["sim:interface"], "device/alias"),
+                                    ("/mixer/device/label", [99, "x"], "device/label"),
+                                    ("/mixer/device/label", [1.5, "x"], "device/label"),
+                                    ("/mixer/device/label", [ep(1), "a\nb"], "device/label"),
+                                    ("/mixer/device/rename", ["sim:interface", "x"], "device/rename")):
+            a.send_message(address, args)
+            self.error(a, path)
+        time.sleep(0.5)                                                              # the store's batch delay
+        with open(os.path.join(self.dir, "state.json")) as f:
+            stored = json.load(f)["devices"]
+        self.assertEqual([d["id"] for d in stored["devices"]], ["computer", "network", "sim:interface"])
+        self.assertEqual(stored["devices"][2]["inputs"][1]["label"], "Snare")
+
+    def test_forget(self):
+        a = self.tcp()
+        for ident in ("sim:interface", "computer", "usb:nope"):
+            self.send(a, "/mixer/device/forget", ident)
+            self.error(a, "device/forget")
+        self.roundtrip(a, "/mixer/set/inputChannel/1/source", ep(1))
+        self.roundtrip(a, "/mixer/set/inputChannel/3/source", ep(13))
+        self.roundtrip(a, "/mixer/set/outputChannel/2/destination", ep(1, out=True))
+        self.send(a, "/mixer/sim/unplug", "sim:interface")
+        self.changed(a)
+        self.send(a, "/mixer/device/forget", "sim:interface")
+        self.assertEqual(self.drain(a), [("device/forget", "sim:interface"),
+                                         ("set/inputChannel/1/source", 0.0),
+                                         ("set/outputChannel/2/destination", 0.0),
+                                         ("config/changed", [])])
+        c = self.config(a)
+        self.assertEqual([d["id"] for d in c["devices"]], ["computer", "network"])
+        self.assertNotIn(float(ep(1)), c["modules"]["source"]["options"])
+        self.assertEqual(self.get(a, "inputChannel/3/source"), float(ep(13)))        # the others stay
+        self.send(a, "/mixer/sim/plug", "sim:interface")
+        self.changed(a)
+        self.assertEqual(self.devices(a)["sim:interface"]["inputs"][0]["endpoint"], 41)   # a new device
+
+    def test_an_unsupported_device_is_shown_while_present(self):
+        a = self.tcp()
+        self.send(a, "/mixer/sim/plug", "sim:unsupported")
+        self.changed(a)
+        d = self.devices(a)["sim:unsupported"]
+        self.assertEqual((d["supported"], d["reason"], d["inputs"], d["outputs"], d["state"]),
+                         (False, "no audio streams", [], [], "connected"))
+        self.send(a, "/mixer/sim/unplug", "sim:unsupported")
+        self.changed(a)
+        self.assertNotIn("sim:unsupported", self.devices(a))
+
+    def test_sim_command_refusals(self):
+        a = self.tcp()
+        for address, args in (("/mixer/sim/plug", ["usb:1234"]), ("/mixer/sim/plug", ["sim:interface"]),
+                              ("/mixer/sim/unplug", ["sim:big"]), ("/mixer/sim/plug", []),
+                              ("/mixer/sim/eject", ["sim:interface"])):
+            a.send_message(address, args)
+            self.error(a, address[len("/mixer/"):])
+
+    def test_a_snapshot_with_an_endpoint_this_mixer_doesnt_know(self):
+        a = self.tcp()
+        doc = {"snapshotVersion": 1, "values": {"inputChannel/0/source": 99.0,
+                                                "inputChannel/1/source": float(ep(13))}}
+        self.roundtrip(a, "/mixer/set/inputChannel/0/source", ep(14))
+        a.send_message("/mixer/snapshot/apply", [json.dumps(doc)])
+        got = dict(self.drain(a))
+        self.assertEqual((got["set/inputChannel/0/source"], got["set/inputChannel/1/source"]),
+                         (0.0, float(ep(13))))                                       # None, not a refusal
+
+
+class DevicesAndTimecode(Phase15Case):
+    """D1: the timecode source's options are the input endpoints and follow
+    the devices; forgetting a device sets a source on it to Off."""
+    SERVER_ARGS = ["--timecode-source", "synthetic"]
+
+    def test_options_follow_and_forget_turns_it_off(self):
+        a = self.tcp()
+        a.send_message("/mixer/sim/plug", ["sim:mic"])
+        self.assertEqual(a.read_message().address, "/mixer/config/changed")
+        c = self.config(a)
+        mic = {d["id"]: d for d in c["devices"]}["sim:mic"]["inputs"][0]["endpoint"]
+        tc = c["system"]["timecodeSource"]
+        self.assertEqual(tc["optionLabels"][tc["options"].index(float(mic))], "Sim USB Mic \u00b7 Mic")
+        self.assertEqual(self.roundtrip(a, "/mixer/set/system/timecodeSource", ep(1)), float(ep(1)))
+        a.send_message("/mixer/sim/unplug", ["sim:interface"])
+        self.assertEqual(a.read_message().address, "/mixer/config/changed")
+        a.send_message("/mixer/device/forget", ["sim:interface"])
+        self.assertEqual(self.drain(a), [("device/forget", "sim:interface"),
+                                         ("set/system/timecodeSource", 0.0), ("config/changed", [])])
+        self.assertNotIn(float(ep(1)), self.config(a)["system"]["timecodeSource"]["options"])
+
+
+class DevicesFromState(Phase15Case):
+    """D1: the devices seen and their names are kept across a restart; a
+    device not there now is missing, its routing kept."""
+    SERVER_ARGS = ["--sim-devices", ""]
+    STATE = {"system": {"deviceName": "mixer"}, "inputChannel": {"0": {"source": float(ep(2))}},
+             "devices": sim_table(("sim:interface", "sim:big"), alias={"sim:big": "Drums"})}
+
+    def test_kept_across_a_restart(self):
+        a = self.tcp()
+        d = {x["id"]: x for x in self.config(a)["devices"]}
+        self.assertEqual(list(d), ["computer", "network", "sim:interface", "sim:big"])
+        self.assertEqual((d["sim:interface"]["state"], d["sim:big"]["state"], d["sim:big"]["alias"]),
+                         ("missing", "missing", "Drums"))
+        self.assertEqual(self.get(a, "inputChannel/0/source"), float(ep(2)))
+        a.send_message("/mixer/sim/plug", ["sim:big"])
+        self.assertEqual(a.read_message().address, "/mixer/config/changed")
+        d = {x["id"]: x for x in self.config(a)["devices"]}
+        self.assertEqual((d["sim:big"]["inputs"][0]["endpoint"], d["sim:big"]["room"]), (41, "short"))
+
+
+class StateFromBeforeDevices(Phase15Case):
+    """D1, proposal sec. 5: a state from before endpoints held port numbers;
+    they aren't converted: the mixer starts unpatched, the rest is kept."""
+    STATE = {"system": {"deviceName": "mixer"},
+             "inputChannel": {"0": {"source": 13.0, "level": -6.0}},
+             "outputChannel": {"1": {"destination": 7.0}}}
+
+    def test_the_patch_starts_cleared(self):
+        a = self.tcp()
+        self.assertEqual(self.get(a, "inputChannel/0/source"), 0.0)
+        self.assertEqual(self.get(a, "outputChannel/1/destination"), 0.0)
+        self.assertEqual(self.get(a, "inputChannel/0/level"), -6.0)
+        self.assertIn("from before D1", self.log())
+
+
+class DevicePortsInProcess(unittest.TestCase):
+    """D1 at the hardware: the patch windows get the port each endpoint has
+    now, again whenever the devices change; devd hears what is routed."""
+
+    def setUp(self):
+        import osc_mixer_server as srv
+        import mixer_devices
+        from mixer_state import MixerState
+        from mixer_params import Model
+        self.srv = srv
+        saved = {k: getattr(srv, k) for k in ("DEVICES", "DEVICE_SOURCE", "MODEL", "TIMECODE", "LAST_IN_USE", "log")}
+        saved_backends = dict(srv.BACKENDS)
+
+        def restore():
+            for k, v in saved.items():
+                setattr(srv, k, v)
+            srv.BACKENDS.clear()
+            srv.BACKENDS.update(saved_backends)
+        self.addCleanup(restore)
+        srv.log = lambda m: None
+        self.state = MixerState("mixer", None, log=lambda m: None)
+        self.sim = mixer_devices.SimDevices()
+        told = self.told = []
+        self.sim.in_use = lambda ids, f=self.sim.in_use: (told.append(list(ids)), f(ids))
+        srv.DEVICE_SOURCE = self.sim
+        srv.DEVICES = mixer_devices.DeviceTable(log=lambda m: None)
+        srv.DEVICES.update(self.sim.report())
+        srv.TIMECODE, srv.LAST_IN_USE, srv.MODEL = None, None, Model()
+        self.hw = {}
+        srv.BACKENDS.clear()
+        for zone in ("inputChannel", "outputChannel"):
+            self.hw[zone] = FakePatchHW()
+            srv.BACKENDS[zone] = srv.GainBackend(zone, FakeGainHW(), 4, max_db=6.0, hide=srv.HIDE[zone],
+                                                 patch=srv.PatchPart(srv.PATCH_MODULES[zone], self.hw[zone]))
+        srv.refresh_device_model()
+        self.sent = []
+
+        class Registry:
+            lock = threading.RLock()
+
+            def broadcast(_self, packet):
+                self.sent.append(packet)
+        self.registry = Registry()
+
+    def test_ports_follow_the_devices(self):
+        srv, st = self.srv, self.state
+        st.set("inputChannel/0/source", float(ep(13)))
+        st.set("inputChannel/1/source", float(ep(2)))
+        st.set("outputChannel/3/destination", float(ep(4, out=True)))
+        for b in srv.BACKENDS.values():
+            b.seed_and_push(st)
+        self.assertEqual(self.hw["inputChannel"].banks[-1], {0: 13, 1: 2, 2: 0, 3: 0})
+        self.assertEqual(self.hw["outputChannel"].banks[-1], {0: 0, 1: 0, 2: 0, 3: 4})
+        self.sim.unplug("sim:interface")
+        srv.poll_devices(st, self.registry)
+        self.assertEqual(self.hw["inputChannel"].banks[-1], {0: 13, 1: 0, 2: 0, 3: 0})  # missing: silent
+        self.assertEqual(self.hw["outputChannel"].banks[-1], {0: 0, 1: 0, 2: 0, 3: 0})
+        self.assertEqual(len(self.sent), 1)                                            # config/changed
+        self.assertIsNone(st.get_branch("devices"))              # no new endpoints: not stored again
+        self.sim.plug("sim:interface")
+        srv.poll_devices(st, self.registry)
+        self.assertEqual(self.hw["inputChannel"].banks[-1], {0: 13, 1: 2, 2: 0, 3: 0})  # back
+        n = len(self.hw["inputChannel"].banks)
+        srv.poll_devices(st, self.registry)                                            # nothing new
+        self.assertEqual(len(self.hw["inputChannel"].banks), n)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_forget_tells_devd(self):
+        srv, st = self.srv, self.state
+        forgot = []
+        self.sim.forget = lambda ident, f=self.sim.forget: (forgot.append(ident), f(ident))
+        st.set("inputChannel/1/source", float(ep(2)))
+        self.sim.unplug("sim:interface")
+        srv.poll_devices(st, self.registry)
+        replies = []
+        srv.forget_device("sim:interface", st, self.registry, replies.append, "test")
+        self.assertEqual((forgot, replies), (["sim:interface"], []))
+        self.assertEqual(st.get("inputChannel/1/source"), 0.0)
+        self.assertEqual(self.hw["inputChannel"].banks[-1], {1: 0})
+
+    def test_devd_hears_what_is_routed(self):
+        srv, st = self.srv, self.state
+        srv.poll_devices(st, self.registry)
+        self.assertEqual(self.told[-1], [])
+        st.set("inputChannel/0/source", float(ep(13)))
+        st.set("outputChannel/3/destination", float(ep(1, out=True)))
+        st.set("inputChannel/2/source", float(ep(5)))
+        srv.BACKENDS["inputChannel"].set_count(2, st)                                  # channel 2 hidden
+        srv.poll_devices(st, self.registry)
+        self.assertEqual(self.told[-1], ["network", "sim:interface"])
+        k = len(self.told)
+        srv.poll_devices(st, self.registry)                                            # unchanged: not again
+        self.assertEqual(len(self.told), k)
+        self.sim.plug("sim:mic")
+        srv.poll_devices(st, self.registry)                                            # a new report: again
+        self.assertEqual(len(self.told), k + 1)
+        self.assertEqual(st.get_branch("devices"), srv.DEVICES.stored())               # a new device: stored
 
 
 class ChannelCounts(Phase15Case):
@@ -2158,7 +2558,7 @@ class ChannelCounts(Phase15Case):
         a.send_message("/mixer/snapshot/load", ["Four"])
         sets = self.drain(a)
         self.assertEqual(sets[-1][0], "snapshot/loaded")
-        self.assertEqual(sets[-1][1][2], 2 * 5 + 2 * 4)    # skipped: 2 hidden inputs x 5 modules (LF8: + inserts), 2 x 4 crosspoints
+        self.assertEqual(sets[-1][1][2], 2 * 6 + 2 * 4)    # skipped: 2 hidden inputs x 6 modules (LF8: + inserts; D1: + color), 2 x 4 crosspoints
         self.assertNotIn("set/inputChannel/3/level", dict(sets[:-1]))
         self.echoes(a, "/mixer/set/system/inputCount", 4)
         self.assertEqual(self.get(a, "inputChannel/3/level"), 0.0)           # untouched while hidden
@@ -2184,7 +2584,7 @@ class NoPatch(Phase15Case):
     def test_no_patch_and_no_counts(self):
         a = self.tcp()
         d = self.config(a)
-        self.assertEqual(d["zones"]["inputChannel"]["modules"], ["level", "vgroup", "name"])
+        self.assertEqual(d["zones"]["inputChannel"]["modules"], ["level", "vgroup", "name", "color"])
         self.assertNotIn("source", d["modules"])
         self.assertNotIn("inputCount", d["system"])
         a.send_message("/mixer/set/system/inputCount", [2])
@@ -2210,7 +2610,7 @@ class FakePatchHW:
 class PatchInProcess(unittest.TestCase):
     """Phase 15: the patch and the hidden-channel rule at the hardware."""
 
-    LABELS = tuple(f"P{i}" for i in range(1, 21))
+    OPTIONS = [(i, f"P{i}") for i in range(1, 21)]    # endpoint i on port i
 
     def setUp(self):
         import osc_mixer_server as srv
@@ -2223,14 +2623,14 @@ class PatchInProcess(unittest.TestCase):
         g, p = FakeGainHW(), FakePatchHW()
         module = self.srv.PATCH_MODULES.get(zone)
         b = self.srv.GainBackend(zone, g, n, max_db=6.0,
-                                 patch=self.srv.PatchPart(module, p, self.LABELS) if module else None,
+                                 patch=self.srv.PatchPart(module, p, self.OPTIONS, port=int) if module else None,
                                  hide=self.srv.HIDE[zone])
         return b, g, p
 
     def test_blank_slate_push_and_stored_entries(self):
         b, g, p = self.channel("inputChannel")
         self.state.set("inputChannel/2/source", 13.0)
-        self.state.set("inputChannel/3/source", 99.0)                 # a port this mixer lacks
+        self.state.set("inputChannel/3/source", 99.0)                 # an endpoint this mixer lacks
         b.seed_and_push(self.state)
         self.assertEqual(p.banks, [{0: 0, 1: 0, 2: 13, 3: 0}])      # one table, one COMMIT
         self.assertEqual(g.banks, [{0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0}])
@@ -2256,12 +2656,12 @@ class PatchInProcess(unittest.TestCase):
         self.assertEqual(g.banks[-1], {0: 0.0, 1: 0.0, 2: 0.0, 3: -90.0})
         self.assertEqual(b.apply("3", "level", -2.0), -2.0)           # stored as asked ...
         self.assertEqual(g.writes[-1], (3, -90.0))                   # ... silent at the hardware
-        self.assertEqual(b.describe()[0].modules, ("level", "vgroup", "name"))
+        self.assertEqual(b.describe()[0].modules, ("level", "vgroup", "name", "color"))
 
     def test_simulated_backends_have_the_patch_unless_told(self):
         backends = self.srv.build_backends(False, 4)
         self.assertEqual(backends["inputChannel"].describe()[0].modules,
-                         ("level", "source", "vgroup", "name"))
+                         ("level", "source", "vgroup", "name", "color"))
         self.assertEqual(backends["outputChannel"].patch.module, "destination")
         self.assertIn("inputCount", self.srv.system_settings(backends))
         plain = self.srv.build_backends(False, 4, patch=False)
@@ -2269,9 +2669,9 @@ class PatchInProcess(unittest.TestCase):
         self.assertNotIn("inputCount", self.srv.system_settings(plain))
 
     def test_patch_module_labels(self):
-        spec = self.srv.patch_module(("A", "B"))
+        spec = self.srv.patch_module([(1, "A"), (5, "B")])
         self.assertEqual(spec.describe(), {"type": "enum", "default": 0.0, "group": "patch",
-                                           "options": [0.0, 1.0, 2.0],
+                                           "options": [0.0, 1.0, 5.0],
                                            "optionLabels": ["None", "A", "B"]})
 
 
@@ -2314,7 +2714,7 @@ class Inserts(Phase15Case):
         a, b = self.pair()
         self.ins(a, "inputChannel", 1, "gain")
         self.drain(b)
-        for text, reason in (("dyn", "no insert type 'dyn'"), ("gain:", "is not"), ("gain:32", "slots 0..31"),
+        for text, reason in (("reverb", "no insert type 'reverb'"), ("gain:", "is not"), ("gain:32", "slots 0..31"),
                              ("gain:0 gain:0", "twice"), ("gain:5", "free"), (" ".join(["gain"] * 9), "at most 8")):
             a.send_message("/mixer/set/inputChannel/0/inserts", [text])
             self.assertIn(reason, self.error(a, "inputChannel/0/inserts"), text)
@@ -2505,7 +2905,7 @@ class NoInserts(Phase15Case):
         self.assertNotIn("gain", d["zones"])
         self.assertNotIn("inserts", d["zones"]["busChannel"]["modules"])
         self.assertNotIn("inserts", d)
-        self.assertEqual(d["capabilities"], ["snapshots"])
+        self.assertEqual(d["capabilities"], ["snapshots", "devices"])
 
 
 class FakeRouterHW:

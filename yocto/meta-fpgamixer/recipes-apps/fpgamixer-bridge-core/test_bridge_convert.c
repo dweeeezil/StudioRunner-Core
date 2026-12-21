@@ -96,6 +96,27 @@ int main(void)
 			break;
 	}
 
+	/* S16_LE (D1): exact layouts, rounding, saturation, and every 16-bit value */
+	{
+		const int32_t w[6] = { 0x123456, 0x123480, -2, -129, 8388607, -8388608 };
+		uint8_t o[12];
+		s32_to_s16le(w, o, 6);
+		const uint8_t o_want[12] = { 0x34, 0x12, 0x35, 0x12, 0x00, 0x00,
+					     0xFF, 0xFF, 0xFF, 0x7F, 0x00, 0x80 };
+		CHECK(!memcmp(o, o_want, 12), "S16_LE layout, rounding, saturation");
+		const uint8_t i16[4] = { 0x34, 0x12, 0xFE, 0xFF };
+		int32_t r[2];
+		s16le_to_s32(i16, r, 2);
+		CHECK(r[0] == 0x123400 && r[1] == -512, "S16_LE -> s32: %d %d", r[0], r[1]);
+		for (int32_t s = -32768; s <= 32767 && fails < 10; s++) {
+			uint8_t b2[2] = { (uint8_t)s, (uint8_t)((uint32_t)s >> 8) }, back[2];
+			int32_t mid;
+			s16le_to_s32(b2, &mid, 1);
+			s32_to_s16le(&mid, back, 1);
+			CHECK(!memcmp(b2, back, 2), "S16_LE round trip %d", s);
+		}
+	}
+
 	printf(fails ? "FAIL test_bridge_convert (%d)\n" : "PASS test_bridge_convert\n", fails);
 	return fails != 0;
 }

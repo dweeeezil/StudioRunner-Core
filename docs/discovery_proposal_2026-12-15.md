@@ -44,7 +44,7 @@ The labels "Analog", "USB" and "AVB" only make sense on the bench, so they go. T
 | U18 (Q8) | D1 and D2 (software) first; the dynamics WIP on `main` is decided before D3. |
 | U19 | **A pool of 192 ports each way** (the user, 2026-12-15), so 16 + 16 AVB streams stay possible without a new bitstream. AVB starts at 8 + 8; 16 + 16 is a software step once the CPU measurements allow it (§4.2). |
 
-**Baseline:** `tc1` / `eq2` on the board (complete, untested); `p15e` is the last formally benched image. `main` holds the unverified dynamics step C code (three server tests fail, `docs/data/open_items.toml`).
+**Baseline:** `tc1` / `eq2` on the board (complete, untested); `p15e` is the last formally benched image. `main` holds the unverified dynamics step C code; since 2026-12-21 on `dynamics-step-c` it is safe on a card without the dynamics pool, and its server tests pass (`dynamics_proposal_2026-11-22.md` §11.5).
 
 ---
 
@@ -325,7 +325,7 @@ D1 and D2 give visible results on the current hardware before any FPGA work. D3 
 | ~~Q5~~ | Should the board, as controller, set other AVB devices to its clock? | **Yes**, it's the brain. A talker that can't follow is shown as `mismatch` rather than resampled. |
 | ~~Q6~~ | Where is an input channel's direct out tapped? | **After its inserts, before its fader** (the usual recording tap). |
 | ~~Q7~~ | D3 and D4 as two bitstreams or one? | **Two.** Slower, but a fault is easier to place. |
-| ~~Q8~~ | The dynamics WIP is on `main` (unverified, three server tests failing), and D4 changes the router it touches. Finish dynamics step C first, or set it aside on its branch and build D3/D4 from the last verified state? | **D1 and D2 now** (software, no conflict). Decide before D3. |
+| ~~Q8~~ | The dynamics WIP is on `main` (unverified; three server tests failing until 2026-12-21), and D4 changes the router it touches. Finish dynamics step C first, or set it aside on its branch and build D3/D4 from the last verified state? | **D1 and D2 now** (software, no conflict). Decide before D3. |
 
 ---
 
@@ -462,3 +462,176 @@ The results go into this section, and the facts database records the measurement
 4. AVB is the largest unknown left in the plan, so the engine should be prototyped and measured **before D3**, not first met in D5. The plan: `avb_engine_proposal_2026-12-21.md`.
 
 **The 18i20 playing (2026-12-21):** `speaker-test` streamed a stereo tone to it for 30 s at 48 kHz without an xrun. **Not shown:** that it was heard (nothing was plugged into its outputs), and that the M2 bridge ran on undisturbed: its log was only read minutes later (clean: 48,000 frames/s, no new xruns between the two readings).
+
+## 13. D1 plan: discovery and the port allocator (2026-12-21)
+
+**State: DECIDED (PQ1, PQ2 as recommended, the user, 2026-12-21).** Step 0 (the capture) done 2026-12-21. Next: building.
+
+*An earlier draft of this section, the same day, set fixed rules for today's ports and asked DQ1–DQ3. It is withdrawn (the user): §5 already makes `devd` the allocator, U18 already puts the software first, and §5 already says old saved states aren't converted.*
+
+**What D1 delivers:** the system as designed, on today's bitstream. `devd` finds every sound device, names it, and gives it ports from the pool at run time. The server routes by device and channel, not by port. A device that is unplugged keeps its routing and gets it back when it returns. D3 only replaces the pool underneath: nothing above it changes.
+
+### 13.1 The pool
+
+One table (`devd`'s only knowledge of the bitstream) lists the pool's ports, in **segments**: a run of ports that one bridge serves.
+
+| Segment | Today (`tc1`) | From D3 |
+|---|---|---|
+| USB host | ports 1–4 (link #3), **one** device: one bridge holds the link | one segment of **192 each way**, for every kind, any number of devices |
+| Computer | ports 5–12 (link #1), the computer, 8 / 8 | |
+| Network (AVB) | ports 13–20 (link #2), the board's one stream each way, 8 / 8 | |
+
+Today the segments are fixed by the FPGA (each link is opened by one program), so only one USB interface can have ports at a time, at most 4 channels each way. That is a limit of today's bitstream, not of the allocator: the allocator's tests run it against the D3 pool as well.
+
+### 13.2 `fpgamixer-devd` (new: Python, standard library only, its own service)
+
+- **Finds:** the kernel's device events (netlink) for sound cards coming and going, with a rescan every few seconds as a safety net.
+- **Identifies** each USB sound card by vendor + product + serial, else the hub port (§4.1). The ALSA card id can't be used: the 18i20's is just `USB`.
+- **Names** it from the USB product string, and its channels from the device's own channel names where it has them, else "In 1 … In N" / "Out 1 … Out N"; counts its channels per direction at the rate used (§13.3).
+- **The computer** is a device too, "Computer (USB)", connected while a computer has the board's USB port configured (the gadget's UDC state). **The network** is the device "Network (AVB)" until D2 names what is connected.
+- **Allocates** (the rules in §13.4), then **starts the bridge** for each USB device on its block: the USB host bridge becomes a template unit (`fpgamixer-usbhost-bridge@`), one instance per device, given the card's number, its ports and its channel count. Today at most one instance runs; in D5 several. Nothing knows a vendor or model (U10).
+- **Reports** to `/run/fpgamixer/devices.json` (replaced whole on each change): every device, its state, its channels and each channel's port (or none).
+- **Remembers** each device's last block in `/var/lib/fpgamixer/devd.json`.
+- **Takes one command** from the server, `forget <id>`, on a local socket.
+
+### 13.3 Any class-compliant device (the user, 2026-12-21)
+
+**D1 must work for any class-compliant USB audio device, not just the M2 and the 18i20.** Nothing is written for a vendor or a model (U10). Everything comes from what the class standard and the kernel's generic driver report: the USB descriptors, `stream0`, the sysfs strings. The two real devices are test examples, not the target.
+
+**The capture (2026-12-21, both plugged in, `build/d0/usb_capture.txt`)** shows the kind of variety to expect:
+
+- **Channels depend on the sample rate.** The 18i20 offers 20 each way at 44.1 / 48 kHz, 18 at 88.2 / 96 and 10 at 176.4 / 192, as separate alternate settings. The M2 offers 2 at every rate. `devd` counts the channels of the setting that carries the rate used.
+- **Channel names:** the 18i20's streaming descriptors point to channel names (UAC2 `iChannelNames`, string indexes 19 and 39); the M2's don't (0). The strings aren't in sysfs, so `devd` reads them from the device with the USB standard's own string request, through the kernel's generic USB file interface. Every device that has names gets them; every other gets "In N" / "Out N".
+- Both are UAC2, high speed, S32_LE, asynchronous. Other devices won't be.
+
+**What today's USB host bridge assumes, and D1 removes:**
+
+| Today | D1 |
+|---|---|
+| The device's sample format is S32_LE | Any format the generic driver offers: the bridge's shared code already handles S24 and S32 in their layouts; **S16_LE** is added (common on UAC1 devices) |
+| The same channel count both ways (`-n`) | In and out counted apart; **capture-only** (a USB microphone) and **playback-only** (a USB DAC or headphone amp) devices run one direction |
+| The device runs at 48 kHz | 48 kHz when offered (nearly every device). **Otherwise its nearest rate, resampled**: the resampler already runs on every USB host channel, so only its centre ratio changes (48000 / the device's rate) |
+| One audio stream per direction | A device with several (`stream1` …, more PCM devices) has all their channels listed; they run once D5 gives a bridge per stream |
+| Found by its ALSA card id | Found by its card number, which `devd` passes (card ids aren't unique: the 18i20's is `USB`) |
+
+**Listed as "not supported", with the reason:** a sound card that isn't USB audio class (vendor-specific, `scarlett2`-only controls, MIDI only), or a format no bridge can take. Never worked around.
+
+**Checked by tests, not by hand:**
+
+- `devd` and the bridges are run against **made-up devices of many shapes**, generated in the tests: capture only, playback only, mono, 1 in / 8 out, 32 × 32, UAC1 full speed, S16_LE, S24_3LE, 44.1 kHz only, channels that change with the rate, several streams, no serial, no product string, channel names partly empty.
+- **A source check:** the tests fail if `devd` or the bridge code contains a USB vendor or product id, or a maker's or model's name.
+- The two real captures stay as examples, **with their serial numbers replaced** by made-up ones (the repo is public).
+- **The bench** adds whatever other class-compliant device is at hand (a USB headset, a microphone, a phone in USB audio mode), unprepared: the point is that it just appears.
+
+### 13.3a Channel colours (the user, 2026-12-21)
+
+Added to D1 by the user, built with the server's part, before the image: **a colour per channel**, mostly a controller change, but held by the mixer as a config field so every controller shows the same one. Decided the same day: a fixed palette, and per channel.
+
+- **The module `color`** on `inputChannel`, `busChannel` and `outputChannel`: an `enum`, **0 = None** (the default: the controller's own look), then a fixed, named palette: 1 Red, 2 Orange, 3 Yellow, 4 Green, 5 Cyan, 6 Blue, 7 Purple, 8 Pink, 9 White. The config lists them (`options`, `optionLabels`); each controller draws them in its own shades (light and dark themes, and later a surface with few LED colours), so the colours are names, not RGB values. Colours are appended, never renumbered.
+- An ordinary parameter, like `name`: set, get, echo to every controller, kept across a power cycle, carried by snapshots. **Never linked:** each channel of a virtual group keeps its own colour.
+- **Documents:** the OSC Standard gets a *Channel colours* section; the controller spec covers where the app shows it (strip, picker rows, the matrix).
+- **Tests:** in the server's suite, as for names; the bench sets one and reboots.
+
+### 13.4 The allocation rules
+
+1. First come, first served.
+2. A device asks for a contiguous block of its channel count each way, in a segment of its kind.
+3. **Sticky:** it gets its last block again if that is free. A missing device's block is held for it, until a newcomer needs the room; then the newcomer takes it and the missing device gets another block on its return (nothing depends on the numbers, §5).
+4. **A device that doesn't fit** (PQ1): it gets the channels that fit, in order; the rest are listed as "no room". Today: the 18i20's first 4 each way, and a second interface none.
+5. **When room is freed** (PQ2): a device short of ports gets more only when none of its channels are routed, or on its next plug-in, so a device in use never drops out to grow.
+6. Changing a running device's block is never done: its bridge would have to restart.
+
+### 13.5 The server
+
+- **Endpoints** (§5): one channel of one device in one direction, numbered when first seen and kept for good in the saved state.
+- `source`, `destination` and `system/timecodeSource` take endpoint numbers. Options and labels list every endpoint, "Device · channel", grouped by device in the config's order. The server maps endpoint → port from `devices.json` (checked every half second, as the AVB engine checks its table) and writes the patch.
+- **Missing or "no room":** the channel's patch entry goes to 0 (silent) and its `source` / `destination` stays. When the device or its room returns, the patch is written again.
+- **The API** (§7.1–7.3): the config's `devices` block; `device/alias`, `device/label` (stored by the server) and `device/forget` (refused while connected; passed on to `devd`); `config/changed` when a device comes, goes, is renamed or gets ports. `device/connect` / `disconnect` are D2's.
+- **Old saved state** isn't converted (§5): the first boot of the D1 image starts unpatched, as a new image always has.
+- **The simulator** gets made-up devices that can be plugged and unplugged, for the tests and for the app without the board.
+
+### 13.6 Documents and the app
+
+The OSC Standard: a new *Devices* section; *I/O patch* rewritten for endpoints. A controller spec for the app (the grouped picker, the Devices panel, "no room" and "disconnected"), as for the timecode. The app's changes are the user's (D6), and the mock profile follows the spec.
+
+### 13.7 Tests and the bench
+
+- **`devd`:** against the made-up devices and the two recorded ones (§13.3), plug / unplug sequences, two identical interfaces, no serial, a card that isn't USB, the computer coming and going.
+- **The allocator, against both pools** (today's segments and D3's 192): sticky blocks, a newcomer taking a missing device's block, not fitting, growing only when idle, never moving a running device.
+- **The server:** endpoints across restarts and snapshots, missing and returning devices, alias / label / forget and their refusals, `config/changed`, channel colours (§13.3a); then mutants (`mutate_py`). The image is checked inside as before.
+- **The bench** (the user, about 15 minutes):
+  0. ~~Before building, one command: the M2's and the 18i20's sysfs entries and descriptors.~~ Done 2026-12-21.
+  1. The M2 appears by name; route it, hear it.
+  2. Unplug it: shown disconnected, silent. Plug it back: the routing returns by itself.
+  3. Any other class-compliant device at hand: it appears by name, with its channels, and plays.
+  4. Both interfaces: the first plugged in has ports, the other shows "no room". Unplug the first: the second gets its 4.
+  5. Unplug the Mac's USB: "Computer (USB)" shows disconnected.
+  6. Rename a device and a channel and give a channel a colour, reboot: names, colour and routing kept.
+
+### 13.8 Not in D1
+
+More than one USB interface with ports, and more than 4 channels from one (D3's pool); the computer at 16 in (D3); AVB device names and connections (D2); the polyphase resampler (D5); the app itself.
+
+### 13.9 Questions for the user
+
+| | Question | Recommendation |
+|---|---|---|
+| ~~PQ1~~ | The pool is full, or a device needs more than is free: | **It gets the channels that fit, in order**; the rest show "no room". The alternative, nothing until it all fits, leaves a usable device silent. **Decided as recommended.** |
+| ~~PQ2~~ | Room is freed (another device unplugged) while a device is short: | **It grows only when none of its channels are routed, or on its next plug-in.** Growing a device in use means restarting its bridge: a dropout on audio that is playing. **Decided as recommended.** |
+
+### 13.10 Progress
+
+**Stage 1, 2026-12-21: the device reader and the allocator.** Done and tested, not yet on the board; uncommitted.
+
+- **`tools/devd_scan.py`** reads every USB sound card from what the class standard and the kernel's generic driver report: identity, names, and for each stream and direction the rate, format and channel count the bridge will use (48 kHz when offered, else the nearest, resampled). It reads the device's own channel names (UAC1 and UAC2 `iChannelNames`, from the streaming setting or its terminal) with the USB standard's string request through usbfs, without claiming any interface. It lists a device that isn't audio class, has no streams, or offers no format the bridge takes as not supported, with the reason.
+- **`tools/devd_pool.py`**: today's three segments and D3's 192-port pool, with the rules of §13.4 (PQ1, PQ2).
+- **The bridge's shared code** converts 16-bit samples (S16_LE) as well: rounded and saturating on the way out, exact both ways for every 16-bit value.
+- **Tests:**
+  - `test_devd_scan` (39): the captured 18i20 and M2 (serial numbers replaced), and made-up devices: a UAC1 16-bit mono microphone, a playback-only DAC, 1 in / 8 out, 32 × 32, 44.1 kHz only, channels that change with the rate, several streams, no serial, no product string, two identical devices (by port, and with the same serial), names after predefined channels, names on the terminal, a second configuration, other interfaces beside the audio (MIDI, CDC, vendor-specific), unreadable descriptors.
+  - `test_devd_pool` (22): both pools, and a randomised run of 600 plug / unplug / grow steps per seed, on each pool, that checks the rules after every step: no port given twice, segment limits kept, a device's block never changes unless it grew while idle.
+  - `test_devd_generic` (4): no vendor, product, maker or model in the code of `devd` or the bridge's shared code (the check is itself tested on a planted sample), and `devd`'s format list is exactly what the bridge converts.
+  - `test_bridge_convert` (C) for the 16-bit conversion, also under the undefined-behaviour checker.
+  - Mutants (`scripts/mutants/d1_devd.json`): **35 / 35** caught (36 / 36 since stage 2). The first run caught 27 of 38: three of the survivors were dead code (removed), and eight were gaps in the tests (filled).
+- On Windows and Linux: all pass.
+
+**Stage 2, 2026-12-21: the `devd` service and the generic bridge.** Done and tested; built into packages on the VM, not yet on the board; uncommitted.
+
+- **`tools/devd.py`** (`fpgamixer-devd`, its own recipe and unit):
+  - finds devices from the kernel's events (netlink), with a rescan every 5 s;
+  - lists every USB sound card, "Computer (USB)" (connected while a computer has configured the board's USB port) and "Network (AVB)";
+  - gives them ports (stream 0 of each USB device; further streams are listed without ports until D5);
+  - starts one `fpgamixer-usbhost-bridge@<hub port>` per USB device with ports, restarts it when its card number or ports change, stops it when the device goes;
+  - reports to `/run/fpgamixer/devices.json`, keeps its memory (ports, and the channel names read from devices, read once per device) in `/var/lib/fpgamixer/devd.json`, and takes `forget` and `in-use` from the server on `/run/fpgamixer/devd.sock`.
+  - **Split of work:** `devd` reports what is there now, with its ports; the server keeps the history (endpoint numbers, devices seen before, the user's names).
+- **The USB host bridge** knows no device any more: no default card, the card by number, the format, rate and channel count each way from `devd`, either direction optional, only the channels with ports carried and resampled, the resampler centred on the two rates' ratio. The shared bridge code got a rate per side and a carried-channel limit; the USB device and AVB bridges build unchanged against it.
+- Its unit is now a template, started only by `devd`, and stopped with it; `usbhost.conf` keeps only the resampler quality. The health summary lists `devd` and each bridge instance.
+- **Tests:**
+  - `test_devd` (18, and on Linux the real service loop for a few seconds): the bench devices at boot (the lower card number arrives first: the 18i20 gets today's 4 ports, the M2 "no room"), unplugging the first (the second gets the ports and its bridge, the first's stops), a replug and a new card number, the computer without a host, names read once and kept across restarts, ports kept across restarts, growing only when not in use (on D3's pool), a microphone at 44.1 kHz, an unsupported device, a second stream, `forget` and `in-use`.
+  - `test_devd_generic` now also covers `devd.py`, the bridge's code, and the units and config (5).
+  - The health summary's tests: every bridge instance, none running.
+  - Mutants: the service **18 / 18** (`scripts/mutants/d1_devd_service.json`).
+  - Built with the board's compiler (`-Wall -Wextra`, no warnings); the packages hold the expected files.
+- **Not yet checked:** the bridge's new paths with real devices (different rates, one direction, carried channels): only the bench can. Until the server's part is done, the server still shows today's fixed port labels; with an image built now, whichever interface `devd` gives the ports to plays on "Analog 1–4" as before.
+
+**Stage 3, 2026-12-21: the server, the documents, channel colours.** Done and tested off the board; not yet on the board; uncommitted.
+
+- **`tools/mixer_devices.py`** (new, no OSC or hardware): the device table.
+  - Endpoints are numbered the first time the mixer sees a device (in the order devd lists them, each device's inputs then its outputs, one series for both directions), and kept until the device is forgotten. More channels later get new numbers; none are dropped.
+  - The table keeps every device seen, in that order, with devd's name, the user's alias, and per endpoint devd's label and the user's. It lives in the state file (`devices` branch, `MixerState.get_branch` / `set_branch`).
+  - At run time: endpoint → port from the report, only while the device is connected and devd gave that channel a port.
+  - `FileDevices` reads devd's report (when the file changes) and sends `in-use` / `forget` to devd's socket. `SimDevices` is the simulator's devd, with devd's own allocator on today's pool.
+- **The server:**
+  - `source`, `destination` and `system/timecodeSource` take endpoints; their options and labels ("Device · channel") come from the table; the patch windows and the timecode decoder get each endpoint's port now (0 while missing or without room).
+  - devd's report is looked at every 0.5 s. When it changes, the table follows, the patch is pushed again if a port changed, and `config/changed` goes out if the config changed. devd is told the routed devices when that set changes and after every new report (in case devd restarted).
+  - The config's `devices` block and the `"devices"` capability; `device/alias`, `device/label`, `device/forget` (echoed, then `config/changed`; forget sets every channel using the device to 0, and the timecode source); refusals as error replies.
+  - A snapshot's unknown endpoint is recalled as None, not refused.
+  - A state without the table (from before D1) has its patch and timecode source cleared at the first start (§5, no conversion); the rest is kept.
+  - The simulator: `--sim-devices` (default `sim:interface`), `/<name>/sim/plug` and `/sim/unplug` (`sim:interface` 4 × 4, `sim:big` 20 × 20, `sim:mic`, `sim:unsupported`).
+  - **Channel colours** (§13.3a): the `color` module on the three channel zones.
+  - The stress tool (`osc_stress.py`) draws endpoints from the config; its speaker rule is now "a USB host device's outputs" (the Analog ports before).
+- **Documents:** the OSC Standard (*Devices*, *I/O patch* by endpoint, *Channel colours*, *Timecode* and *Config changed* updated, `device` in the command kinds, the change log); the controller's spec `devices_controller_spec_2026-12-21.md` (the grouped picker, the Devices panel, colours, hotplug, the simulator's scenarios, a checklist); a note in the timecode spec.
+- **Tests:** `test_mixer_devices` (23); in `test_osc_mixer_server`: `Devices` (7), `DevicesFromState`, `StateFromBeforeDevices`, `DevicesAndTimecode`, `DevicePortsInProcess` (3), `ChannelColors` (3), and the existing patch, timecode, config and snapshot tests moved to endpoints. The stress tool's tests (one new). Every test in `tools/` on Linux: 677, OK.
+  - Mutants (`scripts/mutants/d1_server.json`, the device table and the server's device code): the full run caught 33 of 37. The four survivors were gaps in the tests (a device devd reports missing, forget clearing the timecode source, forget telling devd, the timecode options following the devices); the tests added for them catch all four.
+- **Packages:** `fpgamixer-osc` installs `mixer_devices.py`, and its unit starts after `fpgamixer-devd`; both packages built on the VM.
+
+**Next:** an image with D1, and the bench (§13.7).

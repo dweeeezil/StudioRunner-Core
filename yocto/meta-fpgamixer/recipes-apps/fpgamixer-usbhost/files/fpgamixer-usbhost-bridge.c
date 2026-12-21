@@ -1,33 +1,46 @@
 // SPDX-License-Identifier: MIT
 /*
- * fpgamixer-usbhost-bridge: the USB-host front door's Linux half (Phase 11).
- * Moves audio both ways between a class-compliant USB interface plugged into
- * the board's Type-A port (the MOTU M2: 2 x 2, S32_LE / 24 bits, its own
- * clock) and a PS<->PL link card (8 ch, S24_LE, mclk time):
+ * fpgamixer-usbhost-bridge: the USB-host front door's Linux half (Phase 11;
+ * made generic in D1, discovery proposal sec. 13.3). Moves audio between one
+ * class-compliant USB audio device on the board's Type-A ports and a PS<->PL
+ * link card (8 ch, S24_LE, mclk time):
  *
- *   A  interface capture -> [resample] -> link playback   (interface ins -> core)
- *   B  link capture      -> [resample] -> interface playback (core -> its outs)
+ *   A  device capture -> [resample] -> link playback   (its inputs -> core)
+ *   B  link capture   -> [resample] -> device playback (core -> its outputs)
  *
- * The two clocks are unrelated (the interface's crystal vs mclk, which is
+ * Nothing here knows a device: fpgamixer-devd says which card, its format,
+ * rate and channel count each way, and how many of its channels have ports
+ * (all of them read from what the USB audio class standard reports). A
+ * device with no inputs or no outputs runs one direction only.
+ *
+ * The two clocks are unrelated (the device's crystal vs mclk, which is
  * locked to gPTP), and neither can be steered from here, so each direction
- * resamples (bridge_rate_src, libsamplerate). Its ratio is set by a PI servo
- * on that direction's playback queue, the shape of the USB bridge's pitch
- * servo with a different actuator: a queue above target means too many
- * frames are produced, so the ratio goes down (both directions alike, since
- * the resampler always sits before the playback queue).
+ * resamples (bridge_rate_src, libsamplerate). The ratio's centre is the two
+ * rates' ratio (1 at 48 kHz; 48000 / 44100 for a 44.1 kHz device), and a PI
+ * servo on that direction's playback queue trims it: a queue above target
+ * means too many frames are produced, so the ratio goes down (both
+ * directions alike, since the resampler always sits before the playback
+ * queue).
  *
- * Only the interface's channels are resampled (2); the link card always
- * opens at 8 and the other 6 get zeros (bridge_core's channel remap).
+ * Only the channels with ports are carried and resampled, the first ones in
+ * order; the link card always opens at 8, the rest get zeros, and so do a
+ * device's outputs without ports (bridge_core's channel remap).
  *
- * Hot plug: at start the bridge waits for the interface (a 1 s check of its
- * card id, logged once); it exits when the interface goes away and systemd
- * restarts it after RestartSec, back into that wait, so plugging the
- * interface in starts the audio. An unplugged interface is silence on its
+ * fpgamixer-devd starts it (fpgamixer-usbhost-bridge@.service) when the
+ * device has ports and stops it when the device goes or its ports change.
+ * It exits when the card goes away; an unplugged device is silence on its
  * core channels (pcm_link plays zeros when starved).
  *
- * Usage: fpgamixer-usbhost-bridge [-c CARD_ID] [-l LINK] [-n CHANNELS]
- *                                 [-q fastest|medium|best|linear] [-v]
- *        defaults M2, hw:FPGAmixerLink3, 2, fastest
+ * Usage: fpgamixer-usbhost-bridge -c CARD [-l LINK]
+ *            [-i IN -f FORMAT [-r RATE] [-I CARRIED]]
+ *            [-o OUT -F FORMAT [-R RATE] [-O CARRIED]]
+ *            [-q fastest|medium|best|linear] [-v]
+ *   CARD     the ALSA card, its number or id
+ *   IN, OUT  the device's capture / playback channels at its rate (0: none)
+ *   FORMAT   its sample format each way (ALSA names: S16_LE, S24_3LE, S32_LE, ...)
+ *   RATE     its rate each way (default 48000)
+ *   CARRIED  how many of them have ports (default all, at most 8)
+ *   LINK     default hw:FPGAmixerLink3
  * (H.2 ran it against hw:FPGAmixerLink with the USB bridge stopped.)
  */
 #define _GNU_SOURCE
@@ -41,22 +54,24 @@
 #include <unistd.h>
 
 #define LINK_CHANNELS 8
-#define RATE          48000
+#define LINK_RATE     48000
 #define PERIOD        192        /* frames; 4 ms (the USB bridge's) */
 #define PERIODS       4          /* the link allows 2..6 */
 #define TARGET        (PERIOD * 2)
 #define UPDATE_MS     100
-#define RATIO_SPAN    1000.0     /* ppm: clamp around 1 (crystals are +/- 100) */
+#define RATIO_SPAN    1000.0     /* ppm: clamp around the centre (crystals are +/- 100) */
 #define KP            0.5        /* ppm per frame of queue error */
 #define KI            0.05       /* ppm per frame-second */
 #define COARSE        PERIOD
 #define HOLD_S        1.0
+#define MAX_CHANNELS  64         /* a device's channels each way */
 
 /* ----- the servo: queue error -> resampler ratio ----- */
 
 struct ratio_servo {
 	const char *dir_name;
 	struct rate_src *rs;
+	double centre;               /* output rate / input rate */
 	double integ, ppm;
 };
 
@@ -65,7 +80,7 @@ static int servo_start(void *ctx)
 	struct ratio_servo *s = ctx;
 	s->integ = 0;
 	s->ppm = 0;
-	rate_src_set_ratio(s->rs, 1.0);
+	rate_src_set_ratio(s->rs, s->centre);
 	return 0;
 }
 
@@ -80,7 +95,7 @@ static void servo_update(void *ctx, double err_avg, double dt)
 	if (ppm >  RATIO_SPAN) ppm =  RATIO_SPAN;
 	if (ppm < -RATIO_SPAN) ppm = -RATIO_SPAN;
 	s->ppm = ppm;
-	rate_src_set_ratio(s->rs, 1.0 - ppm * 1e-6);    /* queue high -> fewer frames */
+	rate_src_set_ratio(s->rs, s->centre * (1.0 - ppm * 1e-6));    /* queue high -> fewer frames */
 }
 
 static void servo_describe(void *ctx, char *buf, size_t n)
@@ -102,81 +117,141 @@ static int converter_from(const char *q)
 	return -1;
 }
 
+static int usage(const char *me)
+{
+	fprintf(stderr, "usage: %s -c CARD [-l LINK] [-i IN -f FORMAT [-r RATE] [-I CARRIED]]\n"
+		"       [-o OUT -F FORMAT [-R RATE] [-O CARRIED]] [-q fastest|medium|best|linear] [-v]\n",
+		me);
+	return 2;
+}
+
+/* One direction's device side, from the options. */
+struct side {
+	unsigned int channels, rate, carried;
+	snd_pcm_format_t fmt;
+	const char *fmt_name;
+};
+
+static int side_ok(const char *what, struct side *s)
+{
+	if (!s->channels)
+		return 1;
+	if (s->channels > MAX_CHANNELS) {
+		fprintf(stderr, "%s: %u channels, at most %d\n", what, s->channels, MAX_CHANNELS);
+		return 0;
+	}
+	if (!s->fmt_name || (s->fmt = snd_pcm_format_value(s->fmt_name)) == SND_PCM_FORMAT_UNKNOWN) {
+		fprintf(stderr, "%s: a sample format is needed (-f / -F)\n", what);
+		return 0;
+	}
+	if (s->rate < 8000 || s->rate > 384000) {
+		fprintf(stderr, "%s: rate %u\n", what, s->rate);
+		return 0;
+	}
+	if (!s->carried || s->carried > s->channels)
+		s->carried = s->channels;
+	if (s->carried > LINK_CHANNELS)
+		s->carried = LINK_CHANNELS;
+	return 1;
+}
+
 int main(int argc, char **argv)
 {
-	const char *card = "M2", *link = "hw:FPGAmixerLink3", *quality = "fastest";
-	unsigned int channels = 2;
+	const char *card = NULL, *link = "hw:FPGAmixerLink3", *quality = "fastest";
+	struct side in = { .rate = LINK_RATE }, out = { .rate = LINK_RATE };
 	char dev[64];
 	pthread_t ta, tb;
 	int c, conv;
 
-	while ((c = getopt(argc, argv, "c:l:n:q:v")) != -1) {
+	while ((c = getopt(argc, argv, "c:l:i:f:r:I:o:F:R:O:q:v")) != -1) {
 		switch (c) {
 		case 'c': card = optarg; break;
 		case 'l': link = optarg; break;
-		case 'n': channels = (unsigned int)atoi(optarg); break;
+		case 'i': in.channels = (unsigned int)atoi(optarg); break;
+		case 'f': in.fmt_name = optarg; break;
+		case 'r': in.rate = (unsigned int)atoi(optarg); break;
+		case 'I': in.carried = (unsigned int)atoi(optarg); break;
+		case 'o': out.channels = (unsigned int)atoi(optarg); break;
+		case 'F': out.fmt_name = optarg; break;
+		case 'R': out.rate = (unsigned int)atoi(optarg); break;
+		case 'O': out.carried = (unsigned int)atoi(optarg); break;
 		case 'q': quality = optarg; break;
 		case 'v': bridge_verbose = 1; break;
-		default:
-			fprintf(stderr, "usage: %s [-c card id] [-l link] [-n channels] "
-				"[-q fastest|medium|best|linear] [-v]\n", argv[0]);
-			return 2;
+		default:  return usage(argv[0]);
 		}
 	}
-	if ((conv = converter_from(quality)) < 0 || channels < 1 || channels > LINK_CHANNELS) {
-		fprintf(stderr, "bad -q or -n\n");
+	if (!card || optind != argc)
+		return usage(argv[0]);
+	if ((conv = converter_from(quality)) < 0) {
+		fprintf(stderr, "bad -q\n");
 		return 2;
 	}
-	/* Wait here for the interface, logging once, rather than exiting into a
-	 * restart every RestartSec: unplugged is a normal state, not an error. */
+	if (!side_ok("inputs", &in) || !side_ok("outputs", &out))
+		return 2;
+	if (!in.channels && !out.channels) {
+		fprintf(stderr, "no inputs and no outputs (-i / -o)\n");
+		return 2;
+	}
 	if (snd_card_get_index(card) < 0) {
-		bridge_log("interface '%s' not present; waiting for it", card);
-		while (snd_card_get_index(card) < 0)
-			sleep(1);
-		bridge_log("interface '%s' appeared", card);
+		bridge_log("card '%s' not present", card);
+		return 1;
 	}
 	snprintf(dev, sizeof dev, "hw:%s", card);
 
 	struct rate_src ra = { .converter = conv, .name = "A usb->pl" };
 	struct rate_src rb = { .converter = conv, .name = "B pl->usb" };
-	struct ratio_servo sa = { .dir_name = "A usb->pl", .rs = &ra };
-	struct ratio_servo sb = { .dir_name = "B pl->usb", .rs = &rb };
+	struct ratio_servo sa = { .dir_name = "A usb->pl", .rs = &ra,
+				  .centre = (double)LINK_RATE / in.rate };
+	struct ratio_servo sb = { .dir_name = "B pl->usb", .rs = &rb,
+				  .centre = (double)out.rate / LINK_RATE };
 	const struct bridge_rate rra = RATE_SRC_OPS(&ra), rrb = RATE_SRC_OPS(&rb);
 	const struct bridge_servo ssa = { &sa, servo_start, servo_update, servo_describe, servo_stop };
 	const struct bridge_servo ssb = { &sb, servo_start, servo_update, servo_describe, servo_stop };
 
 	struct bridge_dir a = {
 		.name = "A usb->pl", .cap_dev = dev, .play_dev = link,
-		.cap_fmt = SND_PCM_FORMAT_S32_LE, .play_fmt = SND_PCM_FORMAT_S24_LE,
-		.channels = channels, .play_channels = LINK_CHANNELS,
-		.rate = RATE, .period = PERIOD, .periods = PERIODS,
+		.cap_fmt = in.fmt, .play_fmt = SND_PCM_FORMAT_S24_LE,
+		.channels = in.channels, .play_channels = LINK_CHANNELS, .carry = in.carried,
+		.rate = LINK_RATE, .cap_rate = in.rate, .play_rate = LINK_RATE,
+		.period = PERIOD, .periods = PERIODS,
 		.target = TARGET, .coarse = COARSE, .hold_s = HOLD_S,
 		.update_s = UPDATE_MS / 1000.0, .servo = &ssa, .resampler = &rra,
 	};
 	struct bridge_dir b = {
 		.name = "B pl->usb", .cap_dev = link, .play_dev = dev,
-		.cap_fmt = SND_PCM_FORMAT_S24_LE, .play_fmt = SND_PCM_FORMAT_S32_LE,
-		.channels = LINK_CHANNELS, .play_channels = channels,
-		.rate = RATE, .period = PERIOD, .periods = PERIODS,
+		.cap_fmt = SND_PCM_FORMAT_S24_LE, .play_fmt = out.fmt,
+		.channels = LINK_CHANNELS, .play_channels = out.channels, .carry = out.carried,
+		.rate = LINK_RATE, .cap_rate = LINK_RATE, .play_rate = out.rate,
+		.period = PERIOD, .periods = PERIODS,
 		.target = TARGET, .coarse = COARSE, .hold_s = HOLD_S,
 		.update_s = UPDATE_MS / 1000.0, .servo = &ssb, .resampler = &rrb,
 	};
 
-	bridge_log("interface %s (%u ch) <-> %s, resampler %s", dev, channels, link, quality);
+	if (in.channels)
+		bridge_log("inputs:  %s, %u ch %s at %u Hz, %u carried -> %s",
+			   dev, in.channels, in.fmt_name, in.rate, in.carried, link);
+	if (out.channels)
+		bridge_log("outputs: %s -> %s, %u ch %s at %u Hz, %u carried",
+			   link, dev, out.channels, out.fmt_name, out.rate, out.carried);
+	bridge_log("resampler %s", quality);
 	bridge_setup_process(50);
-	pthread_create(&ta, NULL, bridge_run, &a);
-	pthread_create(&tb, NULL, bridge_run, &b);
+	if (in.channels)
+		pthread_create(&ta, NULL, bridge_run, &a);
+	if (out.channels)
+		pthread_create(&tb, NULL, bridge_run, &b);
 
-	/* Unplugged while running: stop both directions; systemd restarts us. */
+	/* Unplugged while running: stop both directions; devd sees it too. */
 	while (!bridge_stop) {
 		sleep(1);
 		if (snd_card_get_index(card) < 0) {
-			bridge_log("interface '%s' gone; stopping", card);
+			bridge_log("card '%s' gone; stopping", card);
 			bridge_failed = 1;
 			bridge_stop = 1;
 		}
 	}
-	pthread_join(ta, NULL);
-	pthread_join(tb, NULL);
+	if (in.channels)
+		pthread_join(ta, NULL);
+	if (out.channels)
+		pthread_join(tb, NULL);
 	return bridge_failed ? 1 : 0;
 }

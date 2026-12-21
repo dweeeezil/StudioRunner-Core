@@ -69,8 +69,9 @@ The last formally benched image is `p15e-hardening-20261026`. Everything since (
 | LTC timecode readout from any input port | **Works** | 2026-11-22 | [timecode_proposal_2026-11-18.md](docs/timecode_proposal_2026-11-18.md) |
 | Parametric EQ: 8 bands (peak, shelves, high- and low-pass), state-variable filters | **Works** | 2026-12-14 | [eq_proposal_2026-11-17.md](docs/eq_proposal_2026-11-17.md) |
 | Gain pool (pool 0, the template block) | **Built** | 2026-10-31 | [insert_architecture_proposal_2026-10-31.md](docs/insert_architecture_proposal_2026-10-31.md) |
+| Channel colours (a fixed, named palette) | **Built** | 2026-12-21 | [discovery_proposal_2026-12-15.md](docs/discovery_proposal_2026-12-15.md) |
 | Dynamics: compressor, expander and gate with sidechain keys and linked detection | **In progress** | 2026-11-22 | [dynamics_proposal_2026-11-22.md](docs/dynamics_proposal_2026-11-22.md) |
-| Device discovery: real device names, routing by device, a port pool, 48 x 32 x 32 | **Planned** |  | [discovery_proposal_2026-12-15.md](docs/discovery_proposal_2026-12-15.md) |
+| Device discovery: real device names, routing by device, a port pool, 48 x 32 x 32 | **In progress** | 2026-12-21 | [discovery_proposal_2026-12-15.md](docs/discovery_proposal_2026-12-15.md) |
 | Delay pool | **Planned** |  | [FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md) |
 | Mute | **Planned** |  | [FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md) |
 | Pmod I2S2 analog I/O (the first front door) | **Retired** | 2026-10-07 | [phase11_status_2026-09-30.md](docs/phase11_status_2026-09-30.md) |
@@ -262,6 +263,7 @@ The RTL testbenches are bit-exact against reference models and check timing to t
 - [architecture_infographic.html](docs/architecture_infographic.html): Architecture infographic (network, PS/PL, DMA, clocks, inserts)
 - [architecture_modules.md](docs/architecture_modules.md): Module boundaries and contracts: front doors, PCM core, control plane, platform
 - [inserts_controller_spec_2026-10-31.md](docs/inserts_controller_spec_2026-10-31.md): Inserts, for whoever builds a controller
+- [devices_controller_spec_2026-12-21.md](docs/devices_controller_spec_2026-12-21.md): Devices, endpoints and channel colours, for whoever builds a controller
 - [timecode_controller_spec_2026-11-18.md](docs/timecode_controller_spec_2026-11-18.md): Timecode, for whoever builds a controller
 
 **Design (one per feature)**

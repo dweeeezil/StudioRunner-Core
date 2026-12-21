@@ -111,4 +111,29 @@ static inline void s32_to_s32le(const int32_t *in, uint8_t *out, size_t n)
 	}
 }
 
+/*
+ * S16_LE (D1, 2026-12-21: many class-compliant USB devices, UAC1 ones above
+ * all, offer only 16 bits). In: the 16 bits become the top of the 24.
+ * Out: rounded to the nearest 16-bit value, saturating at full scale (a
+ * plain shift would bias every sample down by half a step).
+ */
+static inline void s16le_to_s32(const uint8_t *in, int32_t *out, size_t n)
+{
+	for (size_t i = 0; i < n; i++, in += 2)
+		out[i] = (int32_t)(int16_t)(in[0] | (in[1] << 8)) * 256;
+}
+
+static inline void s32_to_s16le(const int32_t *in, uint8_t *out, size_t n)
+{
+	for (size_t i = 0; i < n; i++, out += 2) {
+		int32_t v = (in[i] + 128) >> 8;
+		if (v > 32767)
+			v = 32767;
+		if (v < -32768)
+			v = -32768;
+		out[0] = (uint8_t)v;
+		out[1] = (uint8_t)((uint32_t)v >> 8);
+	}
+}
+
 #endif

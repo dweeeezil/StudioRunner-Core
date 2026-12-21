@@ -1,5 +1,5 @@
 Alexander Kelly
-18 Aug 2026 (revised 4 Oct 2026: amendments A–H folded in; 8 Oct 2026: snapshots, virtual groups, channel names, I/O patch, channel counts, config changed; 31 Oct 2026: inserts)
+18 Aug 2026 (revised 4 Oct 2026: amendments A–H folded in; 8 Oct 2026: snapshots, virtual groups, channel names, I/O patch, channel counts, config changed; 31 Oct 2026: inserts; 21 Dec 2026: devices and endpoints, channel colours)
 
 This is the one source of truth for the mixer's OSC protocol. The 4 Oct 2026 revision merges the amendments agreed for the StudioRunner controller (A: name and alias, B: config, C: metering, D: TCP framing, E: discovery, F: value encoding, G: error reply, H: ping) and the device rules decided with them. The change log is at the end.
 
@@ -53,6 +53,7 @@ The segment after the mixer name is the command kind:
 | `snapshot` | both | `/<name>/snapshot/<request> ...` (controller), `/<name>/snapshot/list|data|loaded ...` (mixer) | *Snapshots* |
 | `config` | mixer → controller | `/<name>/config/changed` | *Config changed* |
 | `timecode` | both | `/<name>/timecode/subscribe <port>` (controller), `/<name>/timecode ...` (mixer) | *Timecode* |
+| `device` | both | `/<name>/device/alias|label|forget ...` (controller; echoed by the mixer) | *Devices* |
 
 A message with any other kind is ignored.
 
@@ -170,7 +171,7 @@ Rules:
 - **`values`** keys are `<zone>/<index>/<module>`, the same as the address tail of a `set`, so applying the snapshot reuses the path for incoming sets. For `system` the key is `system/<setting>`. Values are **sparse**: an absent entry is its module's `default`. `system/deviceName` is always present.
 - Numbers in `values` should be float32-representable: OSC carries float32, and controllers store values at that precision.
 - `deviceName` (top level) is the current name, `firmware` a version string, `sampleRate` in Hz.
-- **`capabilities`** (optional): a list of optional features the mixer implements. Today: `"snapshots"` (*Snapshots*). Absent or empty: none. A mixer ignores a command kind it doesn't implement without a reply, so controllers check this list before offering a feature.
+- **`capabilities`** (optional): a list of optional features the mixer implements: `"snapshots"` (*Snapshots*), `"inserts"` (*Inserts*), `"timecode"` (*Timecode*), `"devices"` (*Devices*; with it the config has a top-level `devices` array). Absent or empty: none. A mixer ignores a command kind it doesn't implement without a reply, so controllers check this list before offering a feature.
 - Tolerance (controllers): unknown keys are ignored, unknown module types are shown as a plain number, missing optional fields get defaults. A missing or invalid required field (`schemaVersion`, `zones`, `modules`) fails the connection.
 
 ### Connect ordering
@@ -187,7 +188,7 @@ This requires the mixer to serialize the snapshot into the **same TCP stream** a
 
 ### Config changed
 
-When the mixer's topology changes (a zone's count, rows or columns; a zone or module appearing or going), `set`s can't describe it. The mixer then sends, to **every** TCP controller:
+When the mixer's topology changes (a zone's count, rows or columns; a zone or module appearing or going; with *Devices*, a device arriving, leaving, being renamed or getting ports, which changes the patch's options and the `devices` block), `set`s can't describe it. The mixer then sends, to **every** TCP controller:
 
 ```
 /<name>/config/changed
@@ -195,7 +196,7 @@ When the mixer's topology changes (a zone's count, rows or columns; a zone or mo
 
 (no arguments). A controller answers by running *Connect ordering* again from step 2: send `get/system/config`, discard every `set` that arrives before the reply, apply the reply. Nothing is lost: the reply holds every value, and it is serialized into the same stream as the broadcasts.
 
-- It follows the broadcast of the `set` that caused it (today: a *Channel counts* setting), so every controller first sees the echo, then `config/changed`. A `set` that doesn't change the value is echoed as usual but sends no `config/changed`.
+- It follows the broadcast of the `set` or `device` command that caused it (a *Channel counts* setting, a `device/alias`, ...), so every controller first sees the echo, then `config/changed`. A device plugged in or unplugged sends it with no echo before it. A `set` that doesn't change the value is echoed as usual but sends no `config/changed`.
 - Until the new config is applied, a controller may receive `set`s or meter blobs for the new topology: it discards the `set`s (as above) and sizes a meter blob by its length (*Metering*).
 - A controller that doesn't know the `config` kind ignores it (the rule for unknown kinds) and keeps the old topology until it reconnects.
 
@@ -254,6 +255,14 @@ Meters stream over UDP, mixer → controller, separate from TCP control. The con
 
 Optional (the channel zones list the module `name`). Each channel has a nickname, a `string` module: `""` (the default) means none, and a controller then shows its own label ("Input 1"). It's an ordinary parameter (set, get, echo to every controller, kept across a power cycle, carried by snapshots); it never links. Longer than the module's `maxLength` (the reference server: 32 bytes) or containing a control character is refused with an *Error reply* (no string module accepts control characters).
 
+## Channel colours
+
+Optional (the channel zones list the module `color`). Each channel has a colour, an `enum` from a fixed, named palette: **0 = None** (the default: the controller's own look), 1 Red, 2 Orange, 3 Yellow, 4 Green, 5 Cyan, 6 Blue, 7 Purple, 8 Pink, 9 White. The config lists them (`options`, `optionLabels`); a controller draws each in its own shade (light and dark themes, a control surface with few LED colours), so the mixer stores the name, never an RGB value. Colours are only ever added at the end, never renumbered; a controller shows a number it doesn't know as None. An ordinary parameter, like `name`: set, get, echo, kept across a power cycle, carried by snapshots; it never links (each channel of a virtual group keeps its own).
+
+```
+/<name>/set/inputChannel/3/color  6.0      input 4 is blue
+```
+
 ## Virtual groups
 
 Optional (the channel zones list the module `vgroup`). Channels of one zone can be grouped, so that a change to one member applies to all of them (stereo and surround from mono channels).
@@ -268,37 +277,76 @@ Optional (the channel zones list the module `vgroup`). Channels of one zone can 
 
 ## I/O patch (sources and destinations)
 
-Optional (`inputChannel` lists the module `source`, `outputChannel` lists `destination`). The mixer's channels are generic; the patch says which **I/O port** each one uses. An I/O port is one channel of any of the mixer's interfaces: analog, USB, network (AVB), whatever the mixer has.
+Optional (`inputChannel` lists the module `source`, `outputChannel` lists `destination`). The mixer's channels are generic; the patch says which **endpoint** each one uses. With *Devices*, an endpoint is one channel of one device in one direction ("Scarlett 18i20 · Analogue 3", "Computer (USB) · 1"), whatever ports the device gets that day; a mixer without *Devices* has fixed I/O ports instead, and the rules are the same.
 
-- **`source`** (`enum`, on `inputChannel`): the I/O input the channel takes its signal from. **0 = None** (silence). Several input channels may use the same input.
-- **`destination`** (`enum`, on `outputChannel`): the I/O output the channel feeds. **0 = None** (it feeds nothing). An I/O output belongs to **at most one** output channel: a `set` of a destination that another output channel has **moves it**: that channel's `destination` becomes 0. The echo is the requested `set` first, then `outputChannel/<other>/destination 0`; both take effect together. To send one mix to several outputs, route a bus to several output channels.
-- **Options:** the config lists them (`options`) with their labels (`optionLabels`, *Config*); controllers show the labels in a picker and never assume a numbering. An option's number is stable: an I/O port keeps its number when ports are added.
+- **`source`** (`enum`, on `inputChannel`): the input endpoint the channel takes its signal from. **0 = None** (silence). Several input channels may use the same input.
+- **`destination`** (`enum`, on `outputChannel`): the output endpoint the channel feeds. **0 = None** (it feeds nothing). An output belongs to **at most one** output channel: a `set` of a destination that another output channel has **moves it**: that channel's `destination` becomes 0. The echo is the requested `set` first, then `outputChannel/<other>/destination 0`; both take effect together. To send one mix to several outputs, route a bus to several output channels.
+- **Options:** the config lists them (`options`) with their labels (`optionLabels`, *Config*), grouped by device, each labelled "Device · channel"; controllers show the labels in a picker and **never assume a numbering**. An endpoint's number is stable: it keeps it across power cycles, unplugging and replugging, and other devices coming and going, until the device is forgotten (*Devices*). Input and output endpoints are numbered in one series, so a number names one endpoint.
+- **Silent endpoints:** an endpoint of a missing device, or one the mixer has no port for (`active` false in the `devices` block), stays a valid value: the channel keeps it and is silent until the device and its port return, when it plays again with no change to the patch.
 - **Default: 0 for every channel.** A mixer that has never been patched is silent; nothing is patched for you.
-- Ordinary parameters: set, get, echo, kept across a power cycle, carried by snapshots (a recall sets the patch; a recall that would leave two output channels on one destination resolves in index order like a run of `set`s: the later channel keeps it, the earlier is echoed as 0). Never linked (*Virtual groups*).
+- Ordinary parameters: set, get, echo, kept across a power cycle, carried by snapshots (a recall sets the patch; a recall that would leave two output channels on one destination resolves in index order like a run of `set`s: the later channel keeps it, the earlier is echoed as 0; an endpoint the mixer doesn't know, such as a forgotten device's, is recalled as 0). Never linked (*Virtual groups*).
 
-The reference server's I/O ports (informative; the config is authoritative), the same numbers for inputs and outputs:
-
-| Option | Label | Interface |
-|---|---|---|
-| 0 | None | — |
-| 1–4 | Analog 1–4 | the USB audio interface on the mixer's USB host port (a MOTU M2 uses 1–2) |
-| 5–12 | USB 1–8 | the computer on the mixer's USB device port |
-| 13–20 | AVB 1–8 | the network (AVB stream, 8 channels each way) |
-
-In the config (shortened; `destination` is described the same way):
+In the config (shortened; `destination` is described the same way, with the output endpoints):
 
 ```json
 "modules": {
-  "source": { "type": "enum", "options": [0, 1, 2, 3, 4, 5, ..., 20],
-              "optionLabels": ["None", "Analog 1", "Analog 2", "Analog 3", "Analog 4", "USB 1", ..., "AVB 8"],
+  "source": { "type": "enum", "options": [0, 1, 2, ..., 17, ..., 33, 34, 35, 36],
+              "optionLabels": ["None", "Computer (USB) · 1", "Computer (USB) · 2", ...,
+                               "Network (AVB) · 1", ..., "M2 · In 1", "M2 · In 2", ...],
               "default": 0, "group": "patch" }
 }
 ```
 
 ```
-/<name>/set/inputChannel/0/source        13.0     input 1 ← AVB 1
-/<name>/set/outputChannel/2/destination  7.0      output 3 → USB 3
+/<name>/set/inputChannel/0/source        17.0     input 1 ← Network (AVB) · 1
+/<name>/set/outputChannel/2/destination  11.0     output 3 → Computer (USB) · 3
 ```
+
+## Devices
+
+Optional: a mixer that lists `"devices"` in `capabilities`. The config's top-level **`devices`** array lists every device the mixer has seen, in the order it first saw them, and then any device present now that the mixer can't use. The patch's options (*I/O patch*) and the timecode source (*Timecode*) are these devices' endpoints. When the list changes (a device arrives, leaves, is renamed, gets ports or loses them) the mixer sends `config/changed` (*Config changed*).
+
+```json
+"devices": [
+  { "id": "computer", "kind": "usbDevice", "name": "Computer (USB)", "alias": "", "state": "connected",
+    "supported": true, "clock": { "mode": "board" }, "room": "ok",
+    "inputs":  [ { "endpoint": 1, "label": "1", "ownLabel": "1", "active": true }, ... ],
+    "outputs": [ { "endpoint": 9, "label": "1", "ownLabel": "1", "active": true }, ... ] },
+  { "id": "usb:1235:8215:P9X4A1B2", "kind": "usbHost", "name": "Scarlett 18i20 USB", "alias": "Drum rack",
+    "state": "connected", "supported": true, "clock": { "mode": "resampled" }, "room": "short",
+    "inputs":  [ { "endpoint": 41, "label": "Kick", "ownLabel": "Analogue 1", "active": true }, ...,
+                 { "endpoint": 45, "label": "Analogue 5", "ownLabel": "Analogue 5", "active": false }, ... ],
+    "outputs": [ ... ] },
+  { "id": "usb:1a2b:0001:port-1-1.3", "kind": "usbHost", "name": "USB MIDI Keyboard", "alias": "", "state": "connected",
+    "supported": false, "reason": "no audio streams", "inputs": [], "outputs": [] }
+]
+```
+
+| Key | |
+|---|---|
+| `id` | the device's identity, stable across power cycles and replugging (opaque to controllers; the commands below take it) |
+| `kind` | `usbHost` (a USB audio device plugged into the mixer), `usbDevice` (a computer the mixer is a USB sound card for), `avb` (the network) |
+| `name`, `alias` | the device's own name, and the user's (`""` = none). Show the alias if there is one, else the name |
+| `state` | `connected`, or `missing`: seen before, not there now. A missing device's endpoints stay pickable and silent |
+| `supported` | `false`: present, but the mixer can't use it (`reason` says why); it has no endpoints and isn't remembered |
+| `clock` | while present: `{"mode": "board"}` (runs on the mixer's clock) or `{"mode": "resampled"}` (its own clock, resampled) |
+| `room` | while present: `ok`, `short` (the mixer had ports for only some of its channels: the rest are inactive) or `none` (for none of them: often another device of the same kind has them) |
+| `rate` | the device's own sample rate in Hz, when it isn't the mixer's |
+| `inputs`, `outputs` | its endpoints: `endpoint` (the number the patch uses), `label` (to show: the user's, else the device's), `ownLabel` (the device's), `active` (it has a port now; false while the device is missing, or without room) |
+
+The commands, controller → mixer over TCP; each is echoed to **every** controller as sent (the text as stored), then `config/changed`, and refused with an *Error reply* (path `device/alias` etc.) when it can't happen:
+
+```
+/<name>/device/alias   "<id>" "<text>"     rename a device (stored; "" = its own name)
+/<name>/device/label   <endpoint:int> "<text>"    rename one endpoint (stored; "" = the device's label)
+/<name>/device/forget  "<id>"              drop a missing device and its endpoints
+```
+
+- **Text** follows *Channel names* (at most `maxLength` bytes of the `name` module, 32 on the reference server; no control characters).
+- **`forget`** is refused while the device is present (the computer and the network always are). It frees the endpoint numbers for good: every channel using one is set to 0 (each echoed as a `set`, after the `device/forget` echo), and so is the timecode source; if the device comes back it is a new device with new endpoints.
+- Aliases and labels are kept across a power cycle; snapshots don't carry them (they belong to the devices, not the mix).
+
+Reference implementation (informative): the board's server takes the devices from the device service (`devd`, FPGAmixer `docs/discovery_proposal_2026-12-15.md` §13); the simulator has made-up devices, plugged and unplugged with `/<name>/sim/plug "<id>"` and `/<name>/sim/unplug "<id>"` (not part of this standard; a refusal lists the ids). The controller's spec is FPGAmixer `docs/devices_controller_spec_2026-12-21.md`.
 
 ## Channel counts
 
@@ -413,9 +461,9 @@ A recall changes many parameters at once and may be audible (a click), since the
 
 ## Timecode
 
-Optional: the mixer decodes LTC from one input port and streams the time to controllers. A mixer that has it lists `"timecode"` in `capabilities` and `timecodeSource` in the config's `system` block. The full version, with examples, is FPGAmixer `docs/timecode_controller_spec_2026-11-18.md`.
+Optional: the mixer decodes LTC from one input and streams the time to controllers. A mixer that has it lists `"timecode"` in `capabilities` and `timecodeSource` in the config's `system` block. The full version, with examples, is FPGAmixer `docs/timecode_controller_spec_2026-11-18.md`.
 
-- **`system/timecodeSource`** (enum): 0 = Off, p + 1 = I/O port p, with `optionLabels`. Default 0. Kept across a power cycle; not part of snapshots. The port needs no patch.
+- **`system/timecodeSource`** (enum): 0 = Off, else an input endpoint (*I/O patch*; a mixer without *Devices*: an I/O port), with `optionLabels`. Default 0. Kept across a power cycle; not part of snapshots. The endpoint needs no patch; a missing one decodes nothing until it returns.
 - **Subscribe** (controller → mixer, TCP): `/<name>/timecode/subscribe <port:int>`. The stream goes to the source IP of the TCP connection. Port 0 unsubscribes. The lease is 5 s: controllers re-send every 2 s while connected. Closing the TCP connection ends the subscription. A malformed `subscribe` is refused with an *Error reply*.
 - **Stream** (mixer → controller, UDP): `/<name>/timecode <seq:i> <state:i> <hours:i> <minutes:i> <seconds:i> <frames:i> <fps:f> <dropFrame:i>`.
   - `seq`: per subscriber, from 0, +1 per message, wraps from 2³¹−1 to 0.
@@ -462,3 +510,4 @@ Optional: a mixer may not implement it, and controllers then fall back to TCP st
   Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/insert_architecture_proposal_2026-10-31.md` (§12: the whole-list set, `gain` exposed, free slots refused, inserts follow groups); the controller's spec is `docs/inserts_controller_spec_2026-10-31.md`.
 - **17 Nov 2026:** *Inserts*: the type `eq` (41 modules; the controller spec, §13). Additive, `schemaVersion` stays 1.
 - **18 Nov 2026:** *Timecode* (the `timecode` command kind, `system/timecodeSource`, the `"timecode"` capability). Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/timecode_proposal_2026-11-18.md`; the controller's spec is `docs/timecode_controller_spec_2026-11-18.md`.
+- **21 Dec 2026:** *Devices* (the config's `devices` array, the `"devices"` capability, the `device` command kind: `device/alias`, `device/label`, `device/forget`), *I/O patch* and *Timecode* by endpoint instead of by port (still enum options with labels, so a controller that follows the config needs no change), `config/changed` when the devices change, *Channel colours* (the `color` module). Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/discovery_proposal_2026-12-15.md` (§5, §7, §13; colours §13.3a); the controller's spec is `docs/devices_controller_spec_2026-12-21.md`.

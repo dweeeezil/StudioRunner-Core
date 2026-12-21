@@ -1,8 +1,9 @@
-SUMMARY = "FPGAmixer USB host bridge: a USB audio interface <-> PS/PL audio link, resampled"
-DESCRIPTION = "The USB-host front door's Linux half (Phase 11): moves audio both \
-ways between a class-compliant interface on the board's Type-A port (the MOTU \
-M2) and a FPGAmixer link card, resampling with libsamplerate at a ratio set by \
-a PI servo on each playback queue. Also installs fpgamixer-rate-test, the \
+SUMMARY = "FPGAmixer USB host bridge: a USB audio device <-> PS/PL audio link, resampled"
+DESCRIPTION = "The USB-host front door's Linux half (Phase 11, generic since D1): \
+moves audio between any class-compliant USB audio device on the board's Type-A \
+ports and a FPGAmixer link card, resampling with libsamplerate at a ratio set by \
+a PI servo on each playback queue. One instance per device, started by \
+fpgamixer-devd (fpgamixer-devd recipe). Also installs fpgamixer-rate-test, the \
 resampler's unit test and CPU benchmark (--bench). Trimmable: this recipe is \
 the whole Linux half (decision H4). See docs/phase11_status_*.md in the repo."
 LICENSE = "MIT"
@@ -20,19 +21,15 @@ SRC_URI = " \
     file://bridge_rate_src.c \
     file://bridge_rate_src.h \
     file://test_bridge_rate.c \
-    file://fpgamixer-usbhost-bridge.service \
+    file://fpgamixer-usbhost-bridge@.service \
     file://usbhost.conf \
 "
 S = "${WORKDIR}"
 
 DEPENDS = "alsa-lib libsamplerate0"
 
-inherit systemd
-
-SYSTEMD_SERVICE:${PN} = "fpgamixer-usbhost-bridge.service"
-# Enabled since H.4, on its own link #3 (in H.2 it borrowed link #1 and was
-# started by hand). With no interface plugged in it just waits.
-SYSTEMD_AUTO_ENABLE:${PN} = "enable"
+# Since D1 the unit is a template, not enabled: fpgamixer-devd starts one
+# instance per device (it was enabled from H.4, for the one interface).
 
 do_compile() {
     ${CC} ${CFLAGS} ${LDFLAGS} -Wall -Wextra -O2 -I${S} -o fpgamixer-usbhost-bridge \
@@ -50,7 +47,8 @@ do_install() {
     install -m 0644 ${S}/usbhost.conf ${D}${sysconfdir}/fpgamixer/
 
     install -d ${D}${systemd_system_unitdir}
-    install -m 0644 ${S}/fpgamixer-usbhost-bridge.service ${D}${systemd_system_unitdir}/
+    install -m 0644 ${S}/fpgamixer-usbhost-bridge@.service ${D}${systemd_system_unitdir}/
 }
 
+FILES:${PN} += "${systemd_system_unitdir}/fpgamixer-usbhost-bridge@.service"
 CONFFILES:${PN} = "${sysconfdir}/fpgamixer/usbhost.conf"

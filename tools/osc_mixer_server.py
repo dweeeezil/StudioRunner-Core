@@ -122,14 +122,22 @@ made here so you can compare against the real firmware once it exists):
     confirmed by a broadcast snapshot/list. The config lists
     "capabilities": ["snapshots"].
   - Timecode (standard "Timecode", 2026-11-18): 'system/timecodeSource' picks
-    the I/O port the PL's LTC decoder listens to; '/<name>/timecode/subscribe
+    the input endpoint (D1) whose port the PL's LTC decoder listens to; '/<name>/timecode/subscribe
     <port>' starts the UDP stream (mixer_timecode.TimecodeHub). The config
     lists "timecode" in its capabilities. A bitstream without the window has
     none of this.
-  - I/O patch (standard "I/O patch", Phase 15): 'source' on inputChannel and
-    'destination' on outputChannel, enums 0 = None, p + 1 = I/O port p
-    (labels from mixer_hw.IO_PORTS: Analog 1-4, USB 1-8, AVB 1-8), each
-    served by its own window (PatchPart inside the channel's GainBackend).
+  - I/O patch (standard "I/O patch", Phase 15; endpoints since D1): 'source'
+    on inputChannel and 'destination' on outputChannel, enums 0 = None, else
+    an endpoint number: one channel of one device (mixer_devices), labelled
+    "Device · channel". Each is served by its own window (PatchPart inside
+    the channel's GainBackend), which gets the port the endpoint has now (0,
+    silent, while its device is missing or has no room for it).
+  - Devices (standard "Devices", D1): the config's 'devices' block, from
+    devd's report (mixer_devices.FileDevices; the simulator's made-up
+    devices, SimDevices, plugged with '/<name>/sim/plug "<id>"' and unplugged
+    with '/<name>/sim/unplug'), read every DEVICE_POLL_S; a change of what
+    the config shows sends config/changed. '/<name>/device/alias',
+    '/device/label' and '/device/forget' are echoed like a set.
     Nothing is patched until someone patches it (decision CS5: no seeding).
     A destination another output channel holds moves to the new one: one
     COMMIT, echoed requested first, then '<other>/destination 0'; a recall
@@ -192,6 +200,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 
 from osc_codec import (FRAMINGS, DEFAULT_FRAMING, OSCMalformed, FramingLost,
                        encode_message, decode_packet, make_framer)
@@ -211,6 +220,7 @@ from mixer_inserts import INSERTS_MODULE, InsertRefused  # noqa: E402
 import mixer_eq  # noqa: E402
 import mixer_dyn  # noqa: E402
 import mixer_timecode  # noqa: E402
+import mixer_devices  # noqa: E402
 
 DEVICE_NAME_KEY = "system/deviceName"  # as sent; requests may add a trailing slash
 
@@ -368,34 +378,58 @@ VGROUP_MODULE = ModuleSpec("int", min=0, max=VGROUP_MAX, default=0, group="link"
 CHANNEL_NAME_MAX_BYTES = 32
 NAME_MODULE = ModuleSpec("string", default="", max_length=CHANNEL_NAME_MAX_BYTES)
 
+# Channel colours (D1, proposal sec. 13.3a, the user 2026-12-21): a colour per
+# channel from a fixed, named palette, stored and synced like the name; 0 =
+# None (the controller's own look). Names, not RGB: each controller draws them
+# in its own shades. Append only, never renumber. Never linked.
+CHANNEL_COLORS = ("None", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "White")
+COLOR_MODULE = ModuleSpec("enum", options=tuple(float(v) for v in range(len(CHANNEL_COLORS))),
+                          option_labels=CHANNEL_COLORS, default=0.0)
+
 # The I/O patch (standard "I/O patch", Phase 15): which I/O port a channel
 # uses. One module per side, on its channel zone, served by its own window.
 PATCH_MODULES = {"inputChannel": "source", "outputChannel": "destination"}
 
 
-def patch_module(labels):
-    """'source' / 'destination': enum 0 = None, p + 1 = I/O port p, a label
-    per option (optionLabels); default None, so nothing is patched until
-    someone patches it (decision CS5); never linked."""
-    return ModuleSpec("enum", options=tuple(float(v) for v in range(len(labels) + 1)),
-                      option_labels=("None",) + tuple(labels), default=0.0, group="patch")
+def patch_module(options):
+    """'source' / 'destination': enum 0 = None, else one of `options`
+    [(endpoint, label)] (D1: the endpoints of every device seen, grouped by
+    device), a label per option (optionLabels); default None, so nothing is
+    patched until someone patches it (decision CS5); never linked."""
+    return ModuleSpec("enum", options=(0.0,) + tuple(float(n) for n, _l in options),
+                      option_labels=("None",) + tuple(l for _n, l in options), default=0.0, group="patch")
+
+
+def device_port(endpoint):
+    """The port endpoint `endpoint` has now (D1), 0 if none."""
+    return DEVICES.port(endpoint) if DEVICES is not None else 0
 
 
 class PatchPart:
     """One patch window (mixer_hw.PatchHW) serving one module of a channel
     zone: 'source' on inputChannel, 'destination' on outputChannel. With hw
-    None the same rules run without hardware (simulator)."""
+    None the same rules run without hardware (simulator). The module's values
+    are endpoints; the window gets port(endpoint), the port each has now
+    (default: the device table's)."""
 
-    def __init__(self, module, hw, labels):
+    def __init__(self, module, hw, options=(), port=None):
         self.module = module
         self.hw = hw
-        self.spec = patch_module(labels)
+        self.port = port if port is not None else device_port
+        self.set_options(options)
+        self.written = {}            # {channel: port} last written (diagnostics, tests)
+
+    def set_options(self, options):
+        self.spec = patch_module(options)
 
     def write(self, entries):
-        """{channel: entry (float)} -> {channel: entry applied}, one COMMIT."""
-        ints = {c: int(v) for c, v in entries.items()}
-        got = ints if self.hw is None else self.hw.set_entries(ints)
-        return {c: float(v) for c, v in got.items()}
+        """{channel: endpoint (float)} -> {channel: endpoint applied}, one
+        COMMIT of each endpoint's port now (0: none, silent)."""
+        ports = {c: (self.port(v) if v else 0) for c, v in entries.items()}
+        if self.hw is not None:
+            self.hw.set_entries(ports)
+        self.written.update(ports)
+        return {c: float(v) for c, v in entries.items()}
 
 
 # Inserts (LF8, 2026-10-31; docs/inserts_controller_spec_2026-10-31.md): the
@@ -883,7 +917,7 @@ class GainBackend(Backend):
         self.dipped = set()      # channels whose level stage the insert worker holds off
 
     def describe(self):
-        modules = {"level": self.level, "vgroup": VGROUP_MODULE, "name": NAME_MODULE}
+        modules = {"level": self.level, "vgroup": VGROUP_MODULE, "name": NAME_MODULE, "color": COLOR_MODULE}
         order = ["level"]
         if self.patch is not None:
             modules[self.patch.module] = self.patch.spec
@@ -891,7 +925,7 @@ class GainBackend(Backend):
         if self.inserts:
             modules[INSERTS_MODULE] = INSERTS_SPEC
             order.append(INSERTS_MODULE)
-        order += ["vgroup", "name"]
+        order += ["vgroup", "name", "color"]
         return ZoneSpec("channels", tuple(order), count=self.count), modules
 
     def level_key(self, ch):
@@ -1025,26 +1059,18 @@ class GainBackend(Backend):
 BACKENDS = {}  # zone -> Backend, filled in main()
 
 
-def io_port_labels():
-    """The I/O ports' labels, in port order (mixer_hw.IO_PORTS, the copy of
-    fpgamixer_top's port map). Imported here so the simulator never needs
-    the hardware module at startup otherwise."""
-    import mixer_hw
-    return mixer_hw.IO_PORTS
-
-
 # What a hidden channel's hardware gets (Phase 15, decision CS7): nothing
 # reaches an output through it.
 HIDE = {"inputChannel": ("source", 0.0), "busChannel": ("level", OFF_DB),
         "outputChannel": ("destination", 0.0)}
 
 
-def add_patch(backends, in_hw=None, out_hw=None, labels=None):
+def add_patch(backends, in_hw=None, out_hw=None):
     """Phase 15: the patch modules on the input and output channels, and the
-    hidden-channel rule on all three channel zones (counts need the patch)."""
-    labels = io_port_labels() if labels is None else labels
-    backends["inputChannel"].patch = PatchPart("source", in_hw, labels)
-    backends["outputChannel"].patch = PatchPart("destination", out_hw, labels)
+    hidden-channel rule on all three channel zones (counts need the patch).
+    Their options are the device table's endpoints (refresh_device_model)."""
+    backends["inputChannel"].patch = PatchPart("source", in_hw)
+    backends["outputChannel"].patch = PatchPart("destination", out_hw)
     for zone in LEVEL_ZONES:
         backends[zone].hide = HIDE[zone]
     return backends
@@ -1140,7 +1166,7 @@ def build_backends(use_hw, matrix_size, bus_layer=True, identity_from=0, patch=T
         if w.ports != len(mixer_hw.IO_PORTS):
             raise RuntimeError(f"{w.describe()}: {w.ports} I/O ports, mixer_hw.IO_PORTS lists "
                                f"{len(mixer_hw.IO_PORTS)} (the port map and the bitstream disagree)")
-    return add_patch(backends, ip, op, mixer_hw.IO_PORTS)
+    return add_patch(backends, ip, op)
 
 
 def build_inserts(use_hw, backends, enabled=True):
@@ -1148,9 +1174,11 @@ def build_inserts(use_hw, backends, enabled=True):
     PoolBackend per insert type, in the router's pool order) and the channel
     zones' `inserts` module switched on. Returns the mixer_inserts.Inserts,
     or None (no inserts: --no-inserts, a bitstream from before LF8, or no
-    bus layer). With use_hw: the router window and every pool window
-    (mixer_hw.POOLS) together or not at all; the router's CONFIG gives K,
-    the slots, and must count the pools."""
+    bus layer). With use_hw: the router window and its pool windows
+    together or not at all; the router's CONFIG gives K, the slots and the
+    number of pools. The pools are mixer_hw.POOLS in that order, so a
+    bitstream with fewer has the first ones: a pre-dynamics bitstream (eq2,
+    tc1) has gain and eq, and the server offers those two."""
     global ROUTER, WORKER
     channel = [backends.get(z) for z in LEVEL_ZONES]
     if not enabled or not all(isinstance(b, GainBackend) for b in channel):
@@ -1171,11 +1199,15 @@ def build_inserts(use_hw, backends, enabled=True):
             log("No insert router (a bitstream from before LF8): no inserts")
             return None
         log(f"PL window 'insert' at 0x{router.base:08x}: {router.describe()}")
-        if router.pools != len(mixer_hw.POOLS):
+        if not 1 <= router.pools <= len(mixer_hw.POOLS):
             raise RuntimeError(f"{router.describe()}: mixer_hw.POOLS lists {len(mixer_hw.POOLS)} "
                                f"(the pool order and the bitstream disagree)")
+        present = mixer_hw.POOLS[:router.pools]
+        if router.pools < len(mixer_hw.POOLS):
+            log(f"This bitstream has {router.pools} insert pool(s): no "
+                f"{', '.join(t for t, _ in mixer_hw.POOLS[router.pools:])} inserts")
         pools, drivers = {}, {}
-        for index, (typ, name) in enumerate(mixer_hw.POOLS):
+        for index, (typ, name) in enumerate(present):
             w = mixer_hw.open_window(name)
             log(f"PL window '{name}' at 0x{w.base:08x}: {w.describe()}")
             if w.n != router.slots:
@@ -1361,10 +1393,15 @@ def system_settings(backends):
             n = backends[zone].n
             settings[name] = ModuleSpec("int", min=1, max=n, default=n)
     if TIMECODE is not None:
-        labels = io_port_labels()
-        settings[TIMECODE_SETTING] = ModuleSpec("enum", options=tuple(float(v) for v in range(len(labels) + 1)),
-                                                option_labels=("Off",) + tuple(labels), default=0.0)
+        settings[TIMECODE_SETTING] = timecode_spec()
     return settings
+
+
+def timecode_spec():
+    """system/timecodeSource: 0 = off, else an input endpoint (D1)."""
+    opts = DEVICES.options("inputs") if DEVICES is not None else []
+    return ModuleSpec("enum", options=(0.0,) + tuple(float(n) for n, _l in opts),
+                      option_labels=("Off",) + tuple(l for _n, l in opts), default=0.0)
 
 
 def counts_of(state, system):
@@ -1445,6 +1482,9 @@ def reply_config(state, registry, reply_sock, via):
                                "delayFrames": INSERTS.k + 1}
         if TIMECODE is not None:          # spec: timecode_controller_spec_2026-11-18.md
             body.setdefault("capabilities", []).append("timecode")
+        if DEVICES is not None:           # D1 (standard "Devices")
+            body.setdefault("capabilities", []).append("devices")
+            body["devices"] = DEVICES.config()
         text = json.dumps(body, separators=(",", ":"), allow_nan=False)
         registry.send(reply_sock, encode_message(f"/{state.mixer_name}/set/{CONFIG_PATH}", [text]))
     log(f"    [{via}] config sent ({len(text)} bytes, {len(body['values'])} value(s))")
@@ -1715,8 +1755,8 @@ def set_timecode_source(param, applied, state, registry, via):
     old = current_value(param, state)
     state.set(param.path, applied)
     if applied != old:
-        TIMECODE.select(int(applied))
-        log(f"    [{via}] timecode source = {int(applied)}")
+        TIMECODE.select(device_port(applied))
+        log(f"    [{via}] timecode source = endpoint {int(applied)} (port {device_port(applied)})")
     registry.broadcast(encode_message(f"/{state.mixer_name}/set/{param.path}", [applied]))
 
 
@@ -1794,6 +1834,10 @@ def handle_tcp_message(msg, state, registry, reply_sock, via):
         handle_timecode_subscribe(msg.args, state, reply, reply_sock, via)
     elif kind == "snapshot":
         handle_snapshot(tail, msg.args, state, registry, reply, via)
+    elif kind == "device":
+        handle_device(tail, msg.args, state, registry, reply, via)
+    elif kind == "sim" and isinstance(DEVICE_SOURCE, mixer_devices.SimDevices):
+        handle_sim(tail, msg.args, state, registry, reply, via)
     else:
         log(f"    [{via}] ignoring unknown command kind {kind!r} in {msg.address!r}")
 
@@ -1925,6 +1969,9 @@ def fit_snapshot(doc):
             skipped += 1
             continue
         applied, why = param.spec.apply(value)
+        if why is not None and param.module in PATCH_MODULES.values() and isinstance(value, (int, float)):
+            applied, why = 0.0, None     # D1: an endpoint this mixer doesn't know (forgotten, another mixer's)
+            skipped += 1
         if why is not None:
             return None, None, f"{param.path}: {why}"
         fitted[param.path] = (param, applied)
@@ -2158,6 +2205,207 @@ def handle_snapshot(tail, args, state, registry, reply, via):
     refuse(f"unknown snapshot request {request!r}")
 
 
+# ----- devices and endpoints (D1: docs/discovery_proposal_2026-12-15.md 13.5) -----
+
+DEVICES = None           # mixer_devices.DeviceTable, with the patch (main)
+DEVICE_SOURCE = None     # where devd's reports come from: FileDevices (board), SimDevices
+DEVICES_BRANCH = "devices"   # the table's place in the state tree
+DEVICE_POLL_S = 0.5      # how often the report is looked at (as the AVB engine its table)
+LAST_IN_USE = None       # what devd was last told is routed
+
+
+def load_devices(state):
+    """The device table from the state. A state without one is from before
+    D1: its sources, destinations and timecode source were port numbers, and
+    aren't converted (proposal sec. 5): they are cleared, so the mixer starts
+    unpatched, as a new image always has."""
+    stored = state.get_branch(DEVICES_BRANCH)
+    table = mixer_devices.DeviceTable(stored, log=log)
+    if stored is None:
+        stale = {}
+        for zone, module in PATCH_MODULES.items():
+            for ch in range(BACKENDS[zone].n):
+                path = f"{zone}/{ch}/{module}"
+                if state.get(path, default=0.0) != 0.0:
+                    stale[path] = 0.0
+        if state.get(f"{SYSTEM_ZONE}/{TIMECODE_SETTING}", default=0.0) != 0.0:
+            stale[f"{SYSTEM_ZONE}/{TIMECODE_SETTING}"] = 0.0
+        if stale:
+            state.set_many(stale)
+            log(f"Devices: a state from before D1; its {len(stale)} patch entr{'y' if len(stale) == 1 else 'ies'} "
+                f"(port numbers) cleared, not converted")
+        state.set_branch(DEVICES_BRANCH, table.stored())
+    return table
+
+
+def refresh_device_model():
+    """The patch modules' and the timecode source's options from the device
+    table, and the model rebuilt from them. Under the ordering lock (or
+    before the server runs)."""
+    global MODEL
+    for zone, key in (("inputChannel", "inputs"), ("outputChannel", "outputs")):
+        b = BACKENDS.get(zone)
+        if isinstance(b, GainBackend) and b.patch is not None:
+            b.patch.set_options(DEVICES.options(key))
+    system = dict(MODEL.system)
+    if TIMECODE_SETTING in system:
+        system[TIMECODE_SETTING] = timecode_spec()
+    MODEL = build_model(BACKENDS, system)
+
+
+def push_device_ports(state):
+    """Every patch entry and the timecode source again, at the ports the endpoints have now."""
+    for zone in PATCH_MODULES:
+        BACKENDS[zone].push_patch(state)
+    if TIMECODE is not None:
+        TIMECODE.select(device_port(state.get(f"{SYSTEM_ZONE}/{TIMECODE_SETTING}", default=0.0)))
+
+
+def device_changes(changed, state, registry):
+    """After DEVICES changed: (config, ports, table) as DeviceTable.update
+    gives them. Under the ordering lock."""
+    config, ports, table = changed
+    if table:
+        state.set_branch(DEVICES_BRANCH, DEVICES.stored())
+    if config:
+        refresh_device_model()
+    if ports:
+        push_device_ports(state)
+    if config:
+        registry.broadcast(encode_message(f"/{state.mixer_name}/{CONFIG_CHANGED}", []))
+        log("Devices: " + "; ".join(f"{d['id']} {d['state'] if d['supported'] else 'unsupported'}"
+                                    + (f" ({d['room']})" if d.get("room", "ok") != "ok" else "")
+                                    for d in DEVICES.config()))
+
+
+def routed_endpoints(state):
+    """The endpoints something routes: a shown channel's source or
+    destination, the timecode source."""
+    used = set()
+    for zone, module in PATCH_MODULES.items():
+        b = BACKENDS[zone]
+        used |= {int(state.get(f"{zone}/{ch}/{module}", default=0.0)) for ch in range(b.count)}
+    if TIMECODE is not None:
+        used.add(int(state.get(f"{SYSTEM_ZONE}/{TIMECODE_SETTING}", default=0.0)))
+    used.discard(0)
+    return used
+
+
+def tell_in_use(state, force=False):
+    """devd's 'in-use' (the whole set: a device it may not move), when it
+    changed or with force (a new report: devd may have restarted)."""
+    global LAST_IN_USE
+    ids = DEVICES.in_use(routed_endpoints(state))
+    if force or ids != LAST_IN_USE:
+        DEVICE_SOURCE.in_use(ids)
+        LAST_IN_USE = ids
+
+
+def poll_devices(state, registry):
+    """One look at devd's report: the table, the patch and the config follow
+    it; devd hears what is routed."""
+    fresh, report = DEVICE_SOURCE.read()
+    with registry.lock:
+        if fresh:
+            device_changes(DEVICES.update(report), state, registry)
+        tell_in_use(state, force=fresh)
+
+
+def device_loop(state, registry):
+    while True:
+        time.sleep(DEVICE_POLL_S)
+        try:
+            poll_devices(state, registry)
+        except Exception as e:       # a bad report must never stop the mixer
+            log(f"Devices: {e.__class__.__name__}: {e}")
+
+
+def endpoint_arg(v):
+    """An endpoint number from an OSC int or a whole float, else None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int) or (isinstance(v, float) and math.isfinite(v) and v == int(v)):
+        return int(v)
+    return None
+
+
+def handle_device(tail, args, state, registry, reply, via):
+    """/<name>/device/alias "<id>" "<text>", /device/label <endpoint> "<text>",
+    /device/forget "<id>" (standard "Devices"): echoed to every controller
+    like a set, then config/changed; refused with an error reply."""
+    verb = "/".join(split_path(tail) or ())
+    path = f"device/{verb}"
+    if DEVICES is None:
+        return send_error(reply, state, path, "this mixer has no devices (no I/O patch)", via)
+    with registry.lock:
+        if verb == "alias" and len(args) == 2 and isinstance(args[0], str):
+            why = DEVICES.alias(args[0], args[1])
+            echo = [args[0], args[1]]
+        elif verb == "label" and len(args) == 2 and endpoint_arg(args[0]) is not None:
+            why = DEVICES.label(endpoint_arg(args[0]), args[1])
+            echo = [endpoint_arg(args[0]), args[1]]
+        elif verb == "forget" and len(args) == 1 and isinstance(args[0], str):
+            return forget_device(args[0], state, registry, reply, via)
+        elif verb in ("alias", "label", "forget"):
+            return send_error(reply, state, path, "wrong arguments: alias \"<id>\" \"<text>\", "
+                              "label <endpoint> \"<text>\", forget \"<id>\"", via)
+        else:
+            return send_error(reply, state, path, f"no device command {verb!r}", via)
+        if why is not None:
+            return send_error(reply, state, path, why, via)
+        state.set_branch(DEVICES_BRANCH, DEVICES.stored())
+        refresh_device_model()
+        registry.broadcast(encode_message(f"/{state.mixer_name}/{path}", echo))
+        registry.broadcast(encode_message(f"/{state.mixer_name}/{CONFIG_CHANGED}", []))
+    log(f"    [{via}] {path} {echo[0]!r} = {echo[1]!r}")
+
+
+def forget_device(ident, state, registry, reply, via):
+    """device/forget, under the ordering lock: drop a missing device and its
+    endpoints; whatever routed them goes to None (echoed); devd forgets the
+    ports it held for it."""
+    dropped, why = DEVICES.forget(ident)
+    if why is not None:
+        return send_error(reply, state, "device/forget", why, via)
+    registry.broadcast(encode_message(f"/{state.mixer_name}/device/forget", [ident]))
+    for zone, module in PATCH_MODULES.items():
+        b = BACKENDS[zone]
+        cleared = {(str(ch), module): 0.0 for ch in range(b.n)
+                   if int(state.get(f"{zone}/{ch}/{module}", default=0.0)) in dropped}
+        if cleared:
+            b.apply_many(cleared)
+            state.set_many({f"{zone}/{ix}/{m}": 0.0 for ix, m in cleared})
+            for ix, m in sorted(cleared, key=lambda k: int(k[0])):
+                if MODEL.zones[zone].index(ix) is not None:
+                    registry.broadcast(encode_message(f"/{state.mixer_name}/set/{zone}/{ix}/{m}", [0.0]))
+    tc = f"{SYSTEM_ZONE}/{TIMECODE_SETTING}"
+    if TIMECODE is not None and int(state.get(tc, default=0.0)) in dropped:
+        state.set(tc, 0.0)
+        TIMECODE.select(0)
+        registry.broadcast(encode_message(f"/{state.mixer_name}/set/{tc}", [0.0]))
+    DEVICE_SOURCE.forget(ident)
+    state.set_branch(DEVICES_BRANCH, DEVICES.stored())
+    refresh_device_model()
+    registry.broadcast(encode_message(f"/{state.mixer_name}/{CONFIG_CHANGED}", []))
+    log(f"    [{via}] device/forget {ident!r}: {len(dropped)} endpoint(s)")
+
+
+def handle_sim(tail, args, state, registry, reply, via):
+    """The simulator only (not the standard): /<name>/sim/plug "<id>" and
+    /<name>/sim/unplug "<id>", a made-up device (SimDevices.CATALOG) coming
+    and going. No echo: the device's arrival is the config/changed."""
+    verb = "/".join(split_path(tail) or ())
+    path = f"sim/{verb}"
+    if verb not in ("plug", "unplug") or len(args) != 1 or not isinstance(args[0], str):
+        return send_error(reply, state, path, 'sim/plug "<id>" or sim/unplug "<id>"', via)
+    with registry.lock:
+        why = (DEVICE_SOURCE.plug if verb == "plug" else DEVICE_SOURCE.unplug)(args[0])
+        if why is not None:
+            return send_error(reply, state, path, why, via)
+        poll_devices(state, registry)
+    log(f"    [{via}] {path} {args[0]!r}")
+
+
 def handle_packet(packet, state, registry, reply_sock, via):
     """One TCP packet: a message, or a bundle whose messages run in order.
     A packet that doesn't decode is dropped whole; nothing in it runs."""
@@ -2344,8 +2592,8 @@ def restore_timecode_source(state):
     if why is not None:
         log(f"    {SYSTEM_ZONE}/{TIMECODE_SETTING}: stored {stored!r} ignored ({why})")
         value = spec.default_value()
-    TIMECODE.select(int(value))
-    log(f"Timecode: source {int(value)}")
+    TIMECODE.select(device_port(value))
+    log(f"Timecode: source endpoint {int(value)} (port {device_port(value)})")
 
 
 def seed_inserts(state):
@@ -2378,6 +2626,7 @@ def seed_inserts(state):
 
 def main():
     global VERBOSE, MODEL, FIRMWARE, ADVERTISER, METER_HUB, SNAPSHOTS, INSERTS, TIMECODE
+    global DEVICES, DEVICE_SOURCE
     p = argparse.ArgumentParser(description="Reference/simulator server for the FPGA mixer OSC protocol.")
     p.add_argument("--host", default="0.0.0.0", help="address to bind (default: all interfaces)")
     p.add_argument("--tcp-port", type=int, required=True)
@@ -2430,6 +2679,13 @@ def main():
                    help="without --hw: synthetic = a different test timecode on each source "
                         "(tests, the simulator); none = no timecode (default). With --hw the "
                         "PL's decoder is used if the bitstream has it")
+    p.add_argument("--devices-file", default=mixer_devices.DEVICES_FILE,
+                   help=f"with --hw: devd's report (default {mixer_devices.DEVICES_FILE}); "
+                        f"devd's commands go to {mixer_devices.DEVD_SOCKET}")
+    p.add_argument("--devd-socket", default=mixer_devices.DEVD_SOCKET, help=argparse.SUPPRESS)
+    p.add_argument("--sim-devices", default="sim:interface",
+                   help="without --hw: the made-up devices plugged in at the start, comma-separated "
+                        f"(default sim:interface; '' = none; there are {', '.join(sorted(mixer_devices.SimDevices.CATALOG))})")
     args = p.parse_args()
     VERBOSE = args.verbose
     if args.hw and args.meter_source != "none":
@@ -2446,12 +2702,31 @@ def main():
     BACKENDS.update(build_backends(args.hw, args.matrix_size, bus_layer=not args.no_bus_layer,
                                    identity_from=args.identity_from, patch=not args.no_patch))
     INSERTS = build_inserts(args.hw, BACKENDS, enabled=not args.no_inserts)
+    if isinstance(BACKENDS.get("inputChannel"), GainBackend) and BACKENDS["inputChannel"].patch is not None:
+        DEVICES = load_devices(state)               # D1: before the model, its options come from it
+        if args.hw:
+            DEVICE_SOURCE = mixer_devices.FileDevices(args.devices_file, args.devd_socket, log=log)
+        else:
+            plugged = [d for d in args.sim_devices.split(",") if d]
+            DEVICE_SOURCE = mixer_devices.SimDevices(())
+            for d in plugged:
+                why = DEVICE_SOURCE.plug(d)
+                if why is not None:
+                    p.error(f"--sim-devices: {why}")
+        _fresh, report = DEVICE_SOURCE.read()
+        DEVICES.update(report)
+        state.set_branch(DEVICES_BRANCH, DEVICES.stored())
+        log(f"Devices: {len(DEVICES.devices)} known, {len(DEVICES.present)} present, "
+            f"{len(DEVICES.ports)} endpoint(s) with a port"
+            + ("" if args.hw else f" (simulated: {', '.join(plugged) or 'none plugged'})"))
     timecode_source = build_timecode_source(args.hw, args.timecode_source)
     if timecode_source is not None:             # before the model: it adds a system setting
         timecode_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         TIMECODE = mixer_timecode.TimecodeHub(timecode_source, timecode_sock.sendto,
                                               lambda: state.mixer_name, log=log)
     MODEL = build_model(BACKENDS, system_settings(BACKENDS))
+    if DEVICES is not None:
+        refresh_device_model()
     counts = counts_of(state, MODEL.system)
     apply_topology(counts, state, push=False)   # before the first push: hidden channels never sound
     FIRMWARE = firmware_version()
@@ -2483,6 +2758,9 @@ def main():
     if TIMECODE is not None:
         restore_timecode_source(state)
         threading.Thread(target=TIMECODE.run, name="timecode", daemon=True).start()
+
+    if DEVICES is not None:
+        threading.Thread(target=device_loop, args=(state, registry), name="devices", daemon=True).start()
 
     # systemd stops the service with SIGTERM: turn it into a normal exit so
     # the finally-block writes any batched, not-yet-saved state.
