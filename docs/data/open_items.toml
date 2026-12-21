@@ -100,3 +100,15 @@ id = "osc-aliases"
 kind = "backlog"
 title = "OSC aliases and linked parameters (not scheduled)"
 ref = "docs/proposal_osc_aliases.md"
+
+[[item]]
+id = "avb-switch-clock"
+kind = "work"
+title = "AVB through a switch: the clock fix works (2026-12-21) and is in the repo; ship it in the next image, and restart the switch alone while streaming"
+ref = "docs/avb_switch_status_2026-12-18.md"
+
+[[item]]
+id = "msrp-declarer"
+kind = "bench"
+title = "msrp.py: three faults fixed in the repo (2026-12-21); check them through the switch on the next image"
+ref = "docs/avb_switch_status_2026-12-18.md"

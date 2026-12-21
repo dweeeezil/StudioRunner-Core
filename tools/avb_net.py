@@ -8,11 +8,9 @@ From ONE config file (/etc/fpgamixer/avb.conf) it:
 
   1. sets the kernel's TAI offset (CLOCK_TAI - CLOCK_REALTIME), decision A3.
      The alsa-plugins AAF plugin hard-codes TAI = UTC + 37 s when it arms its
-     timer, and phc2sys only sets the offset when the grandmaster announces
-     it as valid and traceable, which a default ptp4l doesn't. With the
-     offset left at 0 the plugin would arm its timer 37 s in the past.
-     phc2sys still overrides this value if a grandmaster ever announces a
-     different, traceable one (a leap second).
+     timer. With the offset left at 0 the plugin would arm its timer 37 s in
+     the past. Nothing else sets it: fpgamixer-phc2sys.service runs with a
+     fixed offset (-O) and ignores what the grandmaster announces.
   1b. turns Ethernet PAUSE off on end0 (hardening H-F7: AVB forbids it, and a
      relink that negotiated it left the board transmitting nothing; see
      net_commands). One renegotiation, before ptp4l starts.

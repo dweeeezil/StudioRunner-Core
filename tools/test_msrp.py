@@ -132,5 +132,146 @@ class Declarer(unittest.TestCase):
         self.assertNotIn(SID, self.d.reg_listeners)
 
 
+# The payload of a real PDU from the bench's AVB switch (2026-12-18, 0.2 s
+# after its LeaveAll): Domains; the Mac's Talker Advertise JoinMt and OURS as
+# In; the Listener for our stream JoinMt/Ready and OUR Listener as In/Ready.
+SWITCH_PDU = bytes.fromhex(
+    "00040400090002050200027e00000119003a"
+    "00010023a40d5494000291e0f00067a7000200ea00017000024c9b6c"
+    "000100183e050648000091e0f000fe00000200d80001700001e84848" "0000"
+    "0308001a" "000100183e05064800006c80" "00010023a40d549400024880" "0000" "0000")
+MAC_SID = 0x0023A40D54940002
+
+
+class ThroughABridge(unittest.TestCase):
+    """What a real bridge needs that a direct cable forgave
+    (docs/avb_switch_status_2026-12-18.md sec. 5)."""
+
+    def setUp(self):
+        self.log = []
+        self.d = msrp.Declarer(log=self.log.append)
+        self.t24 = msrp.talker_value(SID, DEST, 2, 168)
+        self.t32 = msrp.talker_value(SID, DEST, 2, 216)
+
+    def sent(self, now):
+        """{(type, value): event} of our next PDU, each attribute at most once."""
+        got = [((t, v), e) for t, lva, v, e, f in msrp.decode(self.d.msrp_pdu(now))]
+        self.assertEqual(len(got), len(dict(got)))
+        return dict(got)
+
+    def talkers(self, now):
+        return {v: e for (t, v), e in self.sent(now).items() if t == msrp.TALKER_ADVERTISE}
+
+    def peer(self, now, *decls):
+        self.d.handle_msrp(msrp.encode_msrp(list(decls)), now)
+
+    # ----- a changed talker: Leave, a gap, then Join
+    def test_changed_talker_leaves_before_it_joins(self):
+        self.assertEqual(self.talkers(0.0), {})
+        self.d.set_talker(self.t24)
+        self.assertEqual(self.talkers(0.1), {self.t24: msrp.JOININ})
+        self.d.set_talker(self.t32)
+        self.assertTrue(self.d.due(0.2))
+        self.assertEqual(self.talkers(0.2), {self.t24: msrp.LV})        # the Leave alone
+        self.assertEqual(self.talkers(1.2), {})                         # a LeaveAll in the gap
+        gap_end = 0.2 + msrp.Declarer.TALKER_GAP_S
+        self.assertGreater(msrp.Declarer.TALKER_GAP_S, 1.0)             # over MRP's LeaveTime
+        self.assertEqual(self.talkers(gap_end - 0.01), {})
+        self.assertFalse(self.d.due(gap_end - 0.005))
+        self.assertTrue(self.d.due(gap_end))                            # not a period later
+        self.assertEqual(self.talkers(gap_end), {self.t32: msrp.JOININ})
+        self.assertEqual(self.talkers(gap_end + 1), {self.t32: msrp.JOININ})
+
+    def test_changes_within_the_gap_dont_restart_it(self):
+        self.d.set_talker(self.t24)
+        self.sent(0.0)
+        self.d.set_talker(self.t32)
+        self.assertEqual(self.talkers(1.0), {self.t24: msrp.LV})
+        self.d.set_talker(self.t24)
+        self.assertEqual(self.talkers(1.5), {})
+        self.assertEqual(self.talkers(1.0 + msrp.Declarer.TALKER_GAP_S), {self.t24: msrp.JOININ})
+
+    def test_a_talker_never_sent_or_changed_back_needs_no_leave(self):
+        self.d.set_talker(self.t24)
+        self.d.set_talker(self.t32)                                     # before any PDU
+        self.assertEqual(self.talkers(0.0), {self.t32: msrp.JOININ})
+        self.d.set_talker(self.t24)
+        self.d.set_talker(self.t32)                                     # there and back
+        self.assertEqual(self.talkers(1.0), {self.t32: msrp.JOININ})
+
+    def test_another_stream_id_joins_at_once(self):
+        other = msrp.talker_value(SID + 1, DEST, 2, 168)
+        self.d.set_talker(self.t24)
+        self.sent(0.0)
+        self.d.set_talker(other)
+        self.assertEqual(self.talkers(1.0), {self.t24: msrp.LV, other: msrp.JOININ})
+
+    def test_withdrawn_talker_leaves_once(self):
+        self.d.set_talker(self.t24)
+        self.sent(0.0)
+        self.d.set_talker(None)
+        self.assertEqual(self.talkers(1.0), {self.t24: msrp.LV})
+        self.assertEqual(self.talkers(2.0), {})
+
+    def test_listener_rebound_to_the_same_stream_doesnt_leave(self):
+        key = (msrp.LISTENER, MAC_SID.to_bytes(8, "big"))
+        self.d.set_listener(MAC_SID)
+        self.sent(0.0)
+        self.d.set_listener(None)
+        self.d.set_listener(MAC_SID)                                    # before the next PDU
+        self.assertEqual(self.sent(0.1)[key], msrp.JOININ)
+
+    # ----- a refused reservation is always in the log
+    def failed(self, value, code):
+        return value + bytes.fromhex("8000e0c250946226") + bytes([code])
+
+    def test_failed_after_advertise_is_logged_once(self):
+        adv = (msrp.TALKER_ADVERTISE, self.t32, msrp.JOININ, None)
+        bad = (msrp.TALKER_FAILED, self.failed(self.t32, 8), msrp.JOININ, None)
+        self.peer(1.0, adv)
+        self.assertEqual(len(self.log), 1)
+        self.peer(2.0, bad)
+        self.assertEqual(len(self.log), 2)
+        self.assertIn("FAILED code 8", self.log[-1])
+        self.assertIn("8000e0c250946226", self.log[-1])                 # which bridge
+        self.peer(3.0, bad)
+        self.assertEqual(len(self.log), 2)                              # not every second
+        self.peer(4.0, (msrp.TALKER_FAILED, self.failed(self.t32, 1), msrp.JOININ, None))
+        self.assertIn("FAILED code 1 ", self.log[-1])
+        self.peer(5.0, adv)
+        self.assertEqual(len(self.log), 4)
+        self.assertNotIn("FAILED", self.log[-1])
+
+    def test_leave_of_the_failed_one_keeps_the_new_advertise(self):
+        bad = self.failed(self.t32, 8)
+        self.peer(1.0, (msrp.TALKER_FAILED, bad, msrp.JOININ, None))
+        # one PDU: Advertise joins (type 1 comes first), Failed leaves
+        self.peer(2.0, (msrp.TALKER_ADVERTISE, self.t32, msrp.JOININ, None),
+                  (msrp.TALKER_FAILED, bad, msrp.LV, None))
+        self.assertFalse(self.d.reg_talkers[SID][1])
+
+    # ----- In and Mt say nothing about the sender's own declarations
+    def test_switch_pdu_registers_only_what_it_declares(self):
+        self.d.handle_msrp(SWITCH_PDU, 1.0)
+        self.assertEqual(list(self.d.reg_talkers), [MAC_SID])
+        self.assertEqual(self.d.talker_latency(MAC_SID), 150683)
+        self.assertEqual(self.d.reg_listeners, {SID: (msrp.READY, 1.0)})
+
+    def test_in_and_mt_change_nothing(self):
+        lis = SID.to_bytes(8, "big")
+        self.peer(1.0, (msrp.TALKER_ADVERTISE, self.t32, msrp.JOININ, None),
+                  (msrp.LISTENER, lis, msrp.JOININ, msrp.READY))
+        before = (dict(self.d.reg_talkers), dict(self.d.reg_listeners))
+        for ev in (msrp.IN, msrp.MT):
+            self.peer(2.0, (msrp.TALKER_ADVERTISE, self.t32, ev, None),
+                      (msrp.LISTENER, lis, ev, msrp.ASKING_FAILED))
+            self.assertEqual((self.d.reg_talkers, self.d.reg_listeners), before)
+        for ev in (msrp.NEW, msrp.JOINMT):
+            self.peer(3.0, (msrp.LISTENER, lis, ev, msrp.READY))
+            self.assertEqual(self.d.reg_listeners[SID], (msrp.READY, 3.0))
+            self.peer(4.0, (msrp.LISTENER, lis, msrp.LV, msrp.READY))
+            self.assertEqual(self.d.reg_listeners, {})
+
+
 if __name__ == "__main__":
     unittest.main()

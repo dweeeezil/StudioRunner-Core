@@ -393,3 +393,9 @@ path = "docs/discovery_proposal_2026-12-15.md"
 role = "design"
 state = "current"
 about = "Device discovery, the port pool (wide DMA link), the 48 x 32 x 32 core, the board as AVDECC controller"
+
+[[doc]]
+path = "docs/avb_switch_status_2026-12-18.md"
+role = "status"
+state = "current"
+about = "AVB through a switch: no audio, the 37 s clock offset, the fix and its bench"

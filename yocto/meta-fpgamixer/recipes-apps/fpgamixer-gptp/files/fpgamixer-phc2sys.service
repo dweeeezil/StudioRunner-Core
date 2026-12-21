@@ -1,15 +1,22 @@
 [Unit]
-Description=FPGAmixer: system clock from the gPTP-disciplined PHC (when following)
+Description=FPGAmixer: system clock from the gPTP-disciplined PHC
 # Design: docs/phase9_status_2026-09-26.md (P9.1)
-# -a follows ptp4l's port state: while the board is a gPTP follower,
-# CLOCK_REALTIME is steered to end0's PHC (the board has no RTC, so this is
-# also how it gets real time, if the grandmaster's PHC carries it).
-# -rr (Phase 9 P9.6, decision A8; was -r): while the board is grandmaster,
-# CLOCK_REALTIME becomes the SOURCE and end0's PHC follows it. The AAF plugin
-# runs on CLOCK_REALTIME and mclk is locked to the PHC (fpgamixer-mediaclock),
-# so the two must stay locked in both roles; with -r, as grandmaster, the
-# system clock ran free and AAF would drift against mclk. As follower -rr
-# behaves exactly like -r.
+# CLOCK_REALTIME always follows end0's PHC, at a FIXED offset:
+#     CLOCK_REALTIME = gPTP time + 33554395 s      (2^25 s - 37 s)
+# The AAF plugin hard-codes TAI = UTC + 37 s (avb_net sets the kernel's TAI
+# offset to 37), so its clock, CLOCK_TAI, is gPTP time + 2^25 s. That is a
+# whole number of 2^32 ns, so the 32-bit AVTP timestamps come out exactly as
+# gPTP time's (docs/avb_switch_status_2026-12-18.md).
+# -O, not -a -rr (until 2026-12-18): -a takes the offset from the
+# grandmaster's currentUtcOffset even when it is flagged not valid. An AVB
+# switch announced 0, every timestamp was 37 s off, and no audio played.
+# 2^25 s on top, not a plain -37: the kernel refuses to set CLOCK_REALTIME
+# before the uptime, and a switch's gPTP time starts near 0 when it restarts.
+# Cost: the board's date is ~388 days ahead of the grandmaster's.
+# As grandmaster the PHC runs free and CLOCK_REALTIME follows it, so the AAF
+# timer and mclk (locked to the PHC, fpgamixer-mediaclock) stay locked to
+# each other in both roles (the reason for -rr, Phase 9 decision A8).
+# -w waits for ptp4l's port to be master or slave.
 # -f is REQUIRED: gPTP.cfg's transportSpecific 0x1 also applies to ptp4l's
 # management socket, and without it phc2sys waits for ptp4l forever
 # (docs/gptp_spike_2026-09-24.md 2.4).
@@ -18,7 +25,7 @@ After=fpgamixer-ptp4l.service
 Before=time-sync.target
 
 [Service]
-ExecStart=/usr/sbin/phc2sys -a -rr -f /etc/fpgamixer/gptp.cfg
+ExecStart=/usr/sbin/phc2sys -s end0 -c CLOCK_REALTIME -O 33554395 -w -f /etc/fpgamixer/gptp.cfg
 Restart=always
 RestartSec=5
 

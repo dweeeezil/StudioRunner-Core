@@ -223,6 +223,7 @@ The RTL testbenches are bit-exact against reference models and check timing to t
 
 - Device discovery and the port pool: decided (U1-U19); next D0 (measure on the board) ([discovery_proposal_2026-12-15.md](docs/discovery_proposal_2026-12-15.md))
 - Dynamics step C: simulate, test and build the image (paused 2026-12-15 for discovery) ([dynamics_proposal_2026-11-22.md](docs/dynamics_proposal_2026-11-22.md))
+- AVB through a switch: the clock fix works (2026-12-21) and is in the repo; ship it in the next image, and restart the switch alone while streaming ([avb_switch_status_2026-12-18.md](docs/avb_switch_status_2026-12-18.md))
 
 **Tests still to run**
 
@@ -230,6 +231,7 @@ The RTL testbenches are bit-exact against reference models and check timing to t
 - T5: the controller contract (F1-F9) checked on the board ([hardening_status_2026-10-10.md](docs/hardening_status_2026-10-10.md))
 - T6: boot to working AVB with no manual steps (time it) ([hardening_status_2026-10-10.md](docs/hardening_status_2026-10-10.md))
 - AVB loose ends: two streams to one listener, P9.7 checks, P9.8 soak, a multi-hop soak (needs an AVB switch) ([FPGAmixer_Architecture_Roadmap.md](docs/FPGAmixer_Architecture_Roadmap.md))
+- msrp.py: three faults fixed in the repo (2026-12-21); check them through the switch on the next image ([avb_switch_status_2026-12-18.md](docs/avb_switch_status_2026-12-18.md))
 
 **Known issues**
 

@@ -10,8 +10,8 @@ enough MRP to declare our attributes and see the peer's.
 
 This is a simplified applicant: every declaration is sent as JoinIn once a
 second (MRP's periodic transmission) and at once after a change or a
-LeaveAll from the peer; a Leave is sent when a declaration is withdrawn.
-Enough for an end station on a point-to-point link or behind an AVB bridge
+LeaveAll from the peer; a Leave is sent when a declaration is withdrawn. A
+changed Talker Advertise leaves first and joins TALKER_GAP_S later. Enough for an end station on a point-to-point link or behind an AVB bridge
 (which runs the full state machines); it doesn't originate LeaveAll.
 
 Encodings from OpenAvnu's mrpd (msrp.h, mrp.h, mrpd.h):
@@ -177,28 +177,32 @@ class Declarer:
 
     PERIOD_S = 1.0
     EXPIRE_S = 35.0          # a registration not refreshed for this long is gone
+    # Between the Leave of our Talker Advertise and the Join of a changed one
+    # for the same stream ID (a new format changes MaxFrameSize). A bridge
+    # keeps the old one for MRP's LeaveTime (up to 1 s) after the Leave, and
+    # one stream ID can't have two values: Join and Leave in one PDU could
+    # withdraw the new one, or fail it.
+    TALKER_GAP_S = 2.0
 
     def __init__(self, vlan_id=2, log=print):
         self.vlan_id = vlan_id
         self.log = log
         self.talker = None               # our Talker Advertise value (bytes)
         self.listener = None             # stream ID our listener is bound to
-        self.leaving = []                # [(attr_type, value, four)] to send as Lv once
+        self.sent_talker = None          # what the peer last saw us declare:
+        self.sent_listener = None        # sent as Lv once when it changes
+        self.talker_hold = 0.0           # no Talker Advertise before this time
         self.next_tx = 0.0
         self.reg_talkers = {}            # stream_id -> (parsed talker, failed?, t)
         self.reg_listeners = {}          # stream_id -> (four, t)
 
     def set_talker(self, value):
         if value != self.talker:
-            if self.talker is not None:
-                self.leaving.append((TALKER_ADVERTISE, self.talker, None))
             self.talker = value
             self.next_tx = 0.0
 
     def set_listener(self, stream_id):
         if stream_id != self.listener:
-            if self.listener is not None:
-                self.leaving.append((LISTENER, struct.pack(">Q", self.listener), READY))
             self.listener = stream_id
             self.next_tx = 0.0
 
@@ -207,13 +211,22 @@ class Declarer:
 
     def msrp_pdu(self, now):
         decls = [(DOMAIN, domain_value(vid=self.vlan_id), JOININ, None)]
-        if self.talker is not None:
+        if self.sent_talker not in (None, self.talker):
+            decls.append((TALKER_ADVERTISE, self.sent_talker, LV, None))
+            if self.talker is not None and self.talker[:8] == self.sent_talker[:8]:
+                self.talker_hold = now + self.TALKER_GAP_S
+            self.sent_talker = None
+        if self.talker is not None and now >= self.talker_hold:
             decls.append((TALKER_ADVERTISE, self.talker, JOININ, None))
+            self.sent_talker = self.talker
+        if self.sent_listener not in (None, self.listener):
+            decls.append((LISTENER, struct.pack(">Q", self.sent_listener), LV, READY))
         if self.listener is not None:
             decls.append((LISTENER, struct.pack(">Q", self.listener), JOININ, READY))
-        decls += [(t, v, LV, f) for t, v, f in self.leaving]
-        self.leaving = []
+        self.sent_listener = self.listener
         self.next_tx = now + self.PERIOD_S
+        if now < self.talker_hold:
+            self.next_tx = min(self.next_tx, self.talker_hold)
         return encode_msrp(decls)
 
     def mvrp_pdu(self):
@@ -221,28 +234,41 @@ class Declarer:
 
     def handle_msrp(self, pdu, now):
         """Register the peer's declarations; True if it sent a LeaveAll (we
-        then re-declare at once)."""
+        then re-declare at once).
+
+        Only New, JoinIn and JoinMt declare, and only Lv withdraws. In and Mt
+        say what the SENDER has registered (a bridge sends In for our own
+        declarations), so they change nothing here."""
         leave_all = False
         for t, lva, val, ev, four in decode(pdu, msrp=True):
             leave_all |= lva
-            if ev is None:
+            if ev in (None, IN, MT):
                 continue
             if t in (TALKER_ADVERTISE, TALKER_FAILED):
                 d = parse_talker(val)
                 sid = d["stream_id"]
-                if ev == LV or ev == MT:
-                    if self.reg_talkers.pop(sid, None):
+                failed = t == TALKER_FAILED
+                old = self.reg_talkers.get(sid)
+                if ev == LV:
+                    # a bridge that turns a Talker Failed into an Advertise (or
+                    # back) joins one and leaves the other: keep the joined one
+                    if old and old[1] == failed:
+                        del self.reg_talkers[sid]
                         self.log(f"msrp: talker {sid:016x} withdrawn")
                 else:
-                    if sid not in self.reg_talkers:
+                    # log a new talker, and every change between accepted and
+                    # refused (or of the reason): a refusal can come later
+                    # (an Advertise has no failure code: None)
+                    if old is None or old[0].get("failure_code") != d.get("failure_code"):
                         self.log(f"msrp: talker {sid:016x} registered: dest "
                                  f"{d['dest_mac'].hex(':')} vlan {d['vlan_id']} "
                                  f"frame {d['max_frame']} B, latency {d['latency_ns']} ns"
-                                 + (f", FAILED code {d['failure_code']}" if t == TALKER_FAILED else ""))
-                    self.reg_talkers[sid] = (d, t == TALKER_FAILED, now)
+                                 + (f", FAILED code {d['failure_code']} at bridge "
+                                    f"{d['bridge_id'].hex()}" if failed else ""))
+                    self.reg_talkers[sid] = (d, failed, now)
             elif t == LISTENER:
                 sid = struct.unpack(">Q", val)[0]
-                if ev == LV or ev == MT:
+                if ev == LV:
                     if self.reg_listeners.pop(sid, None):
                         self.log(f"msrp: listener for {sid:016x} withdrawn")
                 else:
