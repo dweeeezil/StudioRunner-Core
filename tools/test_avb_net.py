@@ -7,10 +7,13 @@ kernel, so it runs anywhere:
     python3 -m unittest -v test_avb_net          (from tools/)
 """
 
+import contextlib
+import io
 import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import avb_net
 
@@ -94,7 +97,9 @@ class Config(unittest.TestCase):
         for repl in ({"period_frames = 96": "period_frames = 1602"},   # > 1600
                      {"periods = 4": "periods = 7"},                    # link: 2..6
                      {"queue_periods = 2": "queue_periods = 4"},        # must be < periods
-                     {"queue_periods = 2": "queue_periods = 0"}):
+                     {"queue_periods = 2": "queue_periods = 1"},        # the engine needs 2
+                     {"rx_margin_us = 500": "rx_margin_us = 20000"},
+                     {"irq_group_us = 250": "irq_group_us = 5000"}):
             with self.assertRaises(SystemExit, msg=repl):
                 self.load(**repl)
 
@@ -179,6 +184,28 @@ class Commands(unittest.TestCase):
         self.assertEqual(cbs[cbs.index("idleslope") + 1], "20000")
         self.assertEqual(cbs[cbs.index("offload") + 1], "0")
 
+    def test_hardware_shaper(self):
+        # 246 bytes 8000 times a second + 1 %: what E2b measured (sec. 10-11)
+        self.assertEqual(avb_net.hardware_kbps(self.c), 15902)
+        cmd = avb_net.shaper_command(self.c)
+        at = {k: cmd[cmd.index(k) + 1] for k in ("dev", "parent", "idleslope", "sendslope",
+                                                 "offload")}
+        self.assertEqual(at, {"dev": "end0", "parent": "100:2", "idleslope": "15902",
+                              "sendslope": "-984098", "offload": "1"})
+        for rc, want in ((0, "hardware"), (2, "software")):
+            with mock.patch.object(avb_net.subprocess, "run",
+                                   return_value=mock.Mock(returncode=rc, stderr="no")) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(avb_net.shape_in_hardware(self.c), want)
+            run.assert_called_once_with(cmd, capture_output=True, text=True)
+
+    def test_interrupt_grouping(self):
+        self.assertEqual(avb_net.irq_settings(self.c), [
+            ("/sys/class/net/end0/napi_defer_hard_irqs", "2"),
+            ("/sys/class/net/end0/gro_flush_timeout", "250000")])
+        self.assertEqual([v for _, v in avb_net.irq_settings(dict(self.c, irq_group_us=0))],
+                         ["0", "0"])
+
     def test_alsa_conf(self):
         t = avb_net.alsa_conf(self.c)
         tx = t[t.index("pcm.avb_tx"):t.index("pcm.avb_rx")]
@@ -241,6 +268,31 @@ class Runtime(unittest.TestCase):
 
     def test_s24_has_no_bit_depth(self):
         self.assertNotIn("bit_depth", avb_net.alsa_conf(self.c))
+
+    def test_table_holds_back_the_stream_until_told(self):
+        self.assertEqual(avb_net.stream_table(avb_net.apply_runtime(self.c, self.rt)),
+                         "# Written by avb_net.py; fpgamixer-avb-engine reads it again when "
+                         "it changes.\n"
+                         "audio 96 4 2 500\nnet end0 end0.2 2 3 software\n"
+                         f"rx 0 {PI_SID} 91:E0:F0:00:FE:01 S24_3BE 8 0 from avb.conf\nend\n")
+
+    def test_table_with_everything_set(self):
+        avb_net.write_runtime(rx={"addr": "91:E0:F0:00:30:A1", "streamid": "00:23:A4:0D:54:94:0000",
+                                  "format": "S32_BE", "name": "device\nx"}, path=self.rt)
+        avb_net.write_runtime(tx_format="S32_BE", tx_mtt_us=151, path=self.rt)
+        avb_net.write_runtime(send="hardware", path=self.rt)
+        avb_net.write_runtime(tx_mtt_us=151, path=self.rt)           # keeps the rest
+        t = avb_net.stream_table(avb_net.apply_runtime(self.c, self.rt)).splitlines()
+        self.assertEqual(t[2:], [
+            "net end0 end0.2 2 3 hardware",
+            "rx 0 00:23:A4:0D:54:94:0000 91:E0:F0:00:30:A1 S32_BE 8 0 device?x",
+            # presented 1000 + 151 us after it is due out, as the AAF plugin did
+            "tx 0 00:18:3E:05:06:48:0000 91:E0:F0:00:FE:00 S32_BE 8 0 1151", "end"])
+
+    def test_bad_send_refused(self):
+        avb_net.write_runtime(send="magic", path=self.rt)
+        with self.assertRaises(SystemExit):
+            avb_net.apply_runtime(self.c, self.rt)
 
     def test_bad_runtime_refused(self):
         avb_net.write_runtime(rx={"streamid": "not-an-id"}, path=self.rt)

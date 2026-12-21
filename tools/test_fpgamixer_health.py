@@ -85,23 +85,23 @@ class HealthCase(unittest.TestCase):
 
 class Bridges(HealthCase):
     def test_moving_directions_are_not_flagged(self):
-        self.journal("fpgamixer-avb-bridge", [
+        self.journal("fpgamixer-avb-engine", [
             line("A net->core", 48000), line("B core->net", 48000),
             "A net->core: the system clock was stepped; restarting the capture",
             line("A net->core", 48000), line("B core->net", 48000)])
         out = self.run_health()
-        got = self.bridge_lines(out, "fpgamixer-avb-bridge")
+        got = self.bridge_lines(out, "fpgamixer-avb-engine")
         self.assertEqual(len(got), 2, got)               # the latest per direction
         self.assertFalse(any("NOT MOVING" in l for l in out), out)
 
     def test_a_stopped_direction_is_flagged_once_explained(self):
-        self.journal("fpgamixer-avb-bridge", [
+        self.journal("fpgamixer-avb-engine", [
             line("A net->core", 48000), line("B core->net", 48000),
             line("A net->core", 48000), line("B core->net", 0, coarse=1, idle=4999)])
         self.journal("fpgamixer-usb-bridge", [
             line("A mac->pl", 48000), line("B pl->mac", 0, coarse=1, idle=5000)])
         out = self.run_health()
-        avb = self.bridge_lines(out, "fpgamixer-avb-bridge")
+        avb = self.bridge_lines(out, "fpgamixer-avb-engine")
         self.assertEqual(["NOT MOVING" in l for l in avb], [False, True], avb)
         self.assertIn("idle drops 4999", avb[1])
         usb = self.bridge_lines(out, "fpgamixer-usb-bridge")
@@ -110,7 +110,7 @@ class Bridges(HealthCase):
         self.assertEqual(len(notes), 1, out)
 
     def test_only_the_latest_line_counts(self):
-        self.journal("fpgamixer-avb-bridge", [
+        self.journal("fpgamixer-avb-engine", [
             line("B core->net", 0, idle=100), line("B core->net", 48000, idle=100)])
         out = self.run_health()
         self.assertFalse(any("NOT MOVING" in l for l in out), out)

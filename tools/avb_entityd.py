@@ -3,8 +3,8 @@
 avb_entityd: the FPGAmixer's AVDECC entity and MSRP/MVRP participant on end0
 (Phase 10). It makes the board show up in an AVB controller (e.g. macOS's
 Audio MIDI Setup > Network Device Browser) as one talker and one listener
-of 8 channels, and connects the streams a controller asks for to the bridge
-(fpgamixer-avb-bridge, AAF devices <-> link #2).
+of 8 channels, and gives the streams a controller asks for to the engine
+(fpgamixer-avb-engine, network <-> link #2).
 
     AVDECC   avdecc_entity.Entity (ADP, AECP/AEM, ACMP), model from
              avdecc_model.Model; raw AVTP frames on end0 (untagged),
@@ -14,10 +14,15 @@ of 8 channels, and connects the streams a controller asks for to the bridge
     gPTP     grandmaster, asCapable, peer delay from ptp4l (pmc) every 5 s,
              in a thread; a grandmaster change re-advertises
     binding  when a controller connects our listener or sets a stream format:
-             /run/fpgamixer/avb-stream.json (avb_net.write_runtime), the ALSA
-             devices and bridge arguments re-rendered (avb_net), and the
-             bridge restarted. The talker's stream ID and destination MAC
-             are the static ones in /etc/fpgamixer/avb.conf [tx].
+             /run/fpgamixer/avb-stream.json (avb_net.write_runtime), and from
+             it the engine's stream table, which it notices by itself. The
+             talker's stream ID and destination MAC are the static ones in
+             /etc/fpgamixer/avb.conf [tx].
+    sending  the engine sends nothing after boot until ptp4l follows the
+             network's clock (or has been its master for a while): the Mac
+             didn't recover from timestamps of a wrong clock (hardening,
+             2026-10-17). Then the shaping goes to the network chip, and the
+             stream is put in the table and stays: it never pauses again.
 
 Runs as root (raw sockets), after fpgamixer-avb-net (VLAN, qdiscs, TAI).
     avb_entityd.py [--config /etc/fpgamixer/avb.conf] [-v]
@@ -45,7 +50,8 @@ import msrp                                      # noqa: E402
 from avdecc_entity import Entity                 # noqa: E402
 
 GPTP_CFG = "/etc/fpgamixer/gptp.cfg"
-BRIDGE_UNIT = "fpgamixer-avb-bridge.service"
+BRIDGE_UNIT = "fpgamixer-avb-bridge.service"    # the engine's predecessor, if started by hand
+MASTER_POLLS = 3                 # so many gPTP polls (5 s) as master: nobody else is
 SOL_PACKET = 263
 PACKET_ADD_MEMBERSHIP = 1
 PACKET_MR_MULTICAST = 0
@@ -175,7 +181,10 @@ class Daemon:
         self.decl = msrp.Declarer(vlan_id=self.cfg["vlan_id"], log=log)
         self.tx_sid, self.tx_dest = tx_sid, tx_dest
         self.update_talker_decl()
-        self.apply_at = None             # when to re-render + restart the bridge
+        self.apply_at = None             # when to re-render the stream files
+        self.sending = False             # the stream is in the engine's table
+        self.master_polls = 0
+        self.gptp_seen = None            # the poll last looked at
         self.rx = None                   # the bound listener stream, for the runtime file
         self.gptp = GptpPoller()
         self.last_gptp = None
@@ -202,12 +211,13 @@ class Daemon:
         if binding is None:
             self.rx = None
             self.decl.set_listener(None)
-            log("avb_entityd: listener unbound; the bridge keeps the static stream from avb.conf")
+            log("avb_entityd: listener unbound; back to the static stream from avb.conf")
             avb_net.write_runtime(rx={}, path=avb_net.RUNTIME)
         else:
             fmt = M.decode_aaf_format(self.model.current_format[M.STREAM_INPUT])[0]
             self.rx = {"addr": P.mac_str(binding["dest_mac"]).upper(),
-                       "streamid": avb_net.sid_str(binding["stream_id"]), "format": fmt}
+                       "streamid": avb_net.sid_str(binding["stream_id"]), "format": fmt,
+                       "name": f"device {P.eui64_str(binding['talker'])}"}
             self.decl.set_listener(binding["stream_id"])
             avb_net.write_runtime(rx=self.rx, path=avb_net.RUNTIME)
         self.apply_at = time.monotonic() + 0.3
@@ -234,15 +244,32 @@ class Daemon:
         self.apply_at = time.monotonic() + 0.3
 
     def apply(self):
-        """Re-render the ALSA devices and the bridge's arguments, restart it."""
+        """Re-render the stream files. The engine takes the new table by itself,
+        without a pause in what it sends; the old bridge, if somebody started
+        it in the engine's place, has to be restarted."""
         try:
             cfg = avb_net.apply_runtime(self.cfg, path=avb_net.RUNTIME)
             avb_net.write_stream_files(cfg)
         except SystemExit as e:
             log(f"avb_entityd: stream files not written: {e}")
             return
-        subprocess.Popen(["systemctl", "restart", BRIDGE_UNIT])
-        log("avb_entityd: bridge restarted with the new stream settings")
+        subprocess.Popen(["systemctl", "try-restart", BRIDGE_UNIT])
+
+    def maybe_send(self, g):
+        """Each new gPTP state: start sending once the clock is right."""
+        if self.sending or not g:
+            return
+        self.master_polls = self.master_polls + 1 if g["port_state"] == "MASTER" else 0
+        if g["port_state"] != "SLAVE" and self.master_polls < MASTER_POLLS:
+            return
+        self.sending = True
+        how = avb_net.shape_in_hardware(self.cfg)
+        if avb_net.apply_runtime(self.cfg, path=avb_net.RUNTIME)["send"] == how:
+            return                  # only this program restarted: the engine goes on
+        log(f"avb_entityd: the network clock is right (gPTP {g['port_state']}): sending; "
+            f"packets spaced by {how}")
+        avb_net.write_runtime(send=how, path=avb_net.RUNTIME)
+        self.apply()
 
     # ----- the loop
     def run(self):
@@ -310,6 +337,9 @@ class Daemon:
             self.apply_at = None
             self.apply()
         g = self.gptp.get()
+        if g is not self.gptp_seen:                 # a new poll, whatever it says
+            self.gptp_seen = g
+            self.maybe_send(g)
         if g and g != self.last_gptp:
             if not self.last_gptp or g["gm_id"] != self.last_gptp["gm_id"] or \
                     g["port_state"] != self.last_gptp["port_state"]:

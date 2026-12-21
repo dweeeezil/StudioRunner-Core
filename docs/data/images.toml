@@ -307,3 +307,11 @@ state = "on-board"
 md5 = "8d1140124cac8901489171b521d96996"
 doc = "docs/timecode_proposal_2026-11-18.md"
 purpose = "Timecode readout (with everything before it)"
+
+[[image]]
+name = "e3-avbengine-20261221"
+date = 2026-12-21
+state = "not-flashed"
+md5 = "24a56cf57d64dbc32d6e37b6c69df981"
+doc = "docs/avb_engine_proposal_2026-12-21.md"
+purpose = "The AVB engine in place of the bridge, packets spaced by the network chip (tc1's FPGA design and server)"

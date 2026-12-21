@@ -4,6 +4,12 @@ Description=FPGAmixer AVB bridge: AAF streams <-> link #2 (FPGAmixerLink2)
 # Needs the network side (VLAN, qdiscs, TAI offset, the ALSA devices and the
 # geometry in /run/fpgamixer/avb-bridge.env), and the system clock following
 # the PHC (phc2sys), since the AAF plugin runs on CLOCK_REALTIME.
+#
+# Replaced by fpgamixer-avb-engine.service (docs/avb_engine_proposal_2026-12-21.md)
+# and not started at boot. To compare, or if the engine misbehaves, until the
+# next boot:  sudo systemctl start fpgamixer-avb-bridge   (it stops the engine)
+# and back:   sudo systemctl start fpgamixer-avb-engine
+Conflicts=fpgamixer-avb-engine.service
 Requires=fpgamixer-avb-net.service
 After=fpgamixer-avb-net.service fpgamixer-phc2sys.service sound.target
 
@@ -13,6 +19,3 @@ EnvironmentFile=/run/fpgamixer/avb-bridge.env
 ExecStart=/usr/bin/fpgamixer-avb-bridge $AVB_BRIDGE_ARGS
 Restart=always
 RestartSec=5
-
-[Install]
-WantedBy=multi-user.target

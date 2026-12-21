@@ -30,6 +30,7 @@ SRC_URI = " \
     file://bridge_convert.h \
     file://bridge_watch.h \
     file://fpgamixer-avb-bridge.service \
+    file://fpgamixer-avb-engine.service \
 "
 
 S = "${WORKDIR}"
@@ -38,7 +39,9 @@ DEPENDS = "alsa-lib"
 
 inherit systemd
 
-SYSTEMD_SERVICE:${PN} = "fpgamixer-avb-net.service fpgamixer-avb-bridge.service \
+# fpgamixer-avb-bridge.service is installed but not enabled: the engine has
+# replaced it (it stays for comparing until the engine has proved itself).
+SYSTEMD_SERVICE:${PN} = "fpgamixer-avb-net.service fpgamixer-avb-engine.service \
     fpgamixer-avb-entity.service"
 SYSTEMD_AUTO_ENABLE:${PN} = "enable"
 
@@ -50,7 +53,7 @@ do_compile() {
 # libasound-module-pcm-aaf: the AAF plugin (alsa-plugins with PACKAGECONFIG aaf,
 # see recipes-multimedia/alsa); iproute2-tc for tc (the image had only ip);
 # python3-ctypes for adjtimex (the TAI offset); ethtool for PAUSE off (H-F7).
-RDEPENDS:${PN} = "python3-core python3-ctypes python3-io python3-json python3-math \
+RDEPENDS:${PN} = "fpgamixer-avb-engine python3-core python3-ctypes python3-io python3-json python3-math \
     python3-threading iproute2-ip iproute2-tc libasound-module-pcm-aaf linuxptp ethtool"
 
 APPDIR = "${libdir}/fpgamixer"
@@ -71,8 +74,10 @@ do_install() {
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${S}/fpgamixer-avb-net.service ${D}${systemd_system_unitdir}/
     install -m 0644 ${S}/fpgamixer-avb-bridge.service ${D}${systemd_system_unitdir}/
+    install -m 0644 ${S}/fpgamixer-avb-engine.service ${D}${systemd_system_unitdir}/
     install -m 0644 ${S}/fpgamixer-avb-entity.service ${D}${systemd_system_unitdir}/
 }
 
-FILES:${PN} += "${APPDIR} ${sysconfdir}/fpgamixer/avb.conf"
+FILES:${PN} += "${APPDIR} ${sysconfdir}/fpgamixer/avb.conf \
+    ${systemd_system_unitdir}/fpgamixer-avb-bridge.service"
 CONFFILES:${PN} = "${sysconfdir}/fpgamixer/avb.conf"

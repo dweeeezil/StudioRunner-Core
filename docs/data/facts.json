@@ -1243,6 +1243,14 @@
     "md5": "8d1140124cac8901489171b521d96996",
     "doc": "docs/timecode_proposal_2026-11-18.md",
     "purpose": "Timecode readout (with everything before it)"
+   },
+   {
+    "name": "e3-avbengine-20261221",
+    "date": "2026-12-21",
+    "state": "not-flashed",
+    "md5": "24a56cf57d64dbc32d6e37b6c69df981",
+    "doc": "docs/avb_engine_proposal_2026-12-21.md",
+    "purpose": "The AVB engine in place of the bridge, packets spaced by the network chip (tc1's FPGA design and server)"
    }
   ]
  },
@@ -1639,6 +1647,12 @@
     "about": "Device discovery, the port pool (wide DMA link), the 48 x 32 x 32 core, the board as AVDECC controller"
    },
    {
+    "path": "docs/avb_engine_proposal_2026-12-21.md",
+    "role": "design",
+    "state": "current",
+    "about": "The AVB engine: where today's bridge spends its CPU, the replacement for 8 + 8 streams, the hardware shaper question, steps E0-E3"
+   },
+   {
     "path": "docs/avb_switch_status_2026-12-18.md",
     "role": "status",
     "state": "current",
@@ -1658,16 +1672,23 @@
    {
     "id": "discovery",
     "kind": "work",
-    "title": "Device discovery and the port pool: decided (U1-U19); next D0 (measure on the board)",
+    "title": "Device discovery and the port pool: decided (U1-U19); D0 nearly done",
     "ref": "docs/discovery_proposal_2026-12-15.md",
-    "about": "Proposed and decided 2026-12-15 (48 x 32 x 32, new DMA link, 192-port pool, computer link 16 in / 8 out, class-compliant only, board as AVDECC controller and media clock master, 8 + 8 AVB streams). 16 + 16 AVB streams later, software only, if the CPU allows. Dynamics is paused for it. D0 measures the 18i20 and the CPU before anything is built. AVB switch on order."
+    "about": "Proposed and decided 2026-12-15 (48 x 32 x 32, new DMA link, 192-port pool, computer link 16 in / 8 out, class-compliant only, board as AVDECC controller and media clock master, 8 + 8 AVB streams). 16 + 16 AVB streams later, software only, if the CPU allows. Dynamics is paused for it. D0 measured 2026-12-21 (sec. 12.7): the 18i20 enumerates at 20 + 20; our polyphase resampler costs about a third of today's; today's AVB bridge takes 53 % of a core per stream pair, so 8 + 8 needs a new engine. The 18i20 played a 30 s tone with no xruns; left in D0: hearing it, and the M2 bridge's log from that time."
+   },
+   {
+    "id": "avb-engine",
+    "kind": "work",
+    "title": "AVB engine for 8 + 8 streams: in place of the bridge (E3) and working on the board, one stream each way; the Mac breaks when our stream returns after a few seconds' pause (sec. 14)",
+    "ref": "docs/avb_engine_proposal_2026-12-21.md",
+    "about": "Before D3. Today's bridge wakes for every received packet and makes a system call for every sent one (84 % of a core per stream pair, kernel included). One process, one wake-up per 2 ms, timestamps from the network clock directly. The chip has the hardware packet shaper (probed on the board 2026-12-21). With it, sending 8 streams costs 69 %. Nearly the whole 8 + 8 load at once, interrupts grouped at 250 us, costs 116 % (E2b, sec. 11). OPEN: after our stream has paused for about a minute and comes back, the Mac stops sending until the board is disabled and enabled on the Mac (twice, 2026-12-21; cause not known). So the engine's stream never pauses. Bench 2026-12-21 (sec. 14): the Mac survives a 1 s pause, not 5 s; it breaks when our stream comes back; then only unplugging the Mac's network cable brings it back, not a reconnect in its Network Device Browser."
    },
    {
     "id": "dynamics-step-c",
     "kind": "work",
     "title": "Dynamics step C: simulate, test and build the image (paused 2026-12-15 for discovery)",
     "ref": "docs/dynamics_proposal_2026-11-22.md",
-    "about": "Router keys, pool 2 and the server are written (on main since PR #12) but never simulated or tested. Since it, three server tests fail on main (test_osc_mixer_server: Config.test_shape_matches_the_mocks_standard_profile, Metering.test_rate_is_clamped, Inserts.test_refusals_change_nothing_and_answer_only_the_requester; all pass on a85d1d7, just before). Next: those, the regressions, the Python tests (test_mixer_dyn and the others in sec. 11.3), mutants, a Vivado check, then an image."
+    "about": "Router keys, pool 2 and the server are written (on main since PR #12) but never simulated or tested. Since it, three server tests fail on main (test_osc_mixer_server: Config.test_shape_matches_the_mocks_standard_profile, Metering.test_rate_is_clamped, Inserts.test_refusals_change_nothing_and_answer_only_the_requester; all pass on a85d1d7, just before). Next: those, the regressions, the Python tests (test_mixer_dyn and the others in sec. 11.3), mutants, a Vivado check, then an image. The fpgamixer-osc recipe must install mixer_dyn.py: without it the server on this branch and on main doesn't start on a card. Images until then take the four server files from a1614d1."
    },
    {
     "id": "t5-controller-checks",

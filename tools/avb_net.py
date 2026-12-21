@@ -37,6 +37,14 @@ From ONE config file (/etc/fpgamixer/avb.conf) it:
   5. checks the bridge geometry ([bridge], P9.7) against the AAF plugin's and
      the link card's limits and writes it for fpgamixer-avb-bridge.service
      (/run/fpgamixer/avb-bridge.env), so the config has one parser.
+  6. writes the stream table for fpgamixer-avb-engine, which has replaced the
+     bridge (/run/fpgamixer/avb-streams; docs/avb_engine_proposal_2026-12-21.md).
+     At boot it has no stream to send: avb_entityd adds it once the network
+     clock is right, after handing the shaping to the network chip
+     (shape_in_hardware: it needs the link up, which it isn't here yet).
+     4 and 5 stay for the bridge, which can still be started in its place.
+  7. groups end0's receive interrupts (irq_group_us): half the CPU for one
+     stream, more for several (measured: the same document, sec. 11).
 
     avb_net.py [--config FILE] [--dry-run]     # --dry-run: print, change nothing
 
@@ -69,6 +77,8 @@ MAX_INTERFERING_FRAME = 1522   # a full-size tagged best-effort frame
 LINK_PERIOD_FRAMES = (6, 1600)  # FPGAmixerLink2: 192..51200 B per period at 8 ch x 4 B
 LINK_PERIODS = (2, 6)
 BRIDGE_ENV = "/run/fpgamixer/avb-bridge.env"
+STREAM_TABLE = "/run/fpgamixer/avb-streams"     # its format: fpgamixer-avb-engine's table.h
+PREAMBLE = 8                # what the network chip's shaper counts besides the frame
 # Phase 10: what the AVDECC entity (avb_entityd) may switch a stream to, per
 # direction, at run time: AAF INT_24BIT, or INT_32BIT carrying 24 bits (Milan).
 # The shaper is set once at boot, so it is sized for the larger of them.
@@ -90,6 +100,7 @@ def load_config(path):
         "tai_offset": net.getint("tai_offset"),
         "link_mbps": net.getint("link_mbps"),
         "idleslope_kbps": net.getint("idleslope_kbps"),
+        "irq_group_us": net.getint("irq_group_us", 250),
         "channels": st.getint("channels"),
         "format": st.get("format"),
         "rate": st.getint("rate"),
@@ -97,6 +108,7 @@ def load_config(path):
         "mtt_us": st.getint("mtt_us"),
         "time_uncertainty_us": st.getint("time_uncertainty_us"),
         "ptime_tolerance_us": st.getint("ptime_tolerance_us"),
+        "rx_margin_us": st.getint("rx_margin_us", 500),
         "tx_addr": tx.get("addr"),
         "tx_streamid": tx.get("streamid"),
         "rx_addr": rx.get("addr"),
@@ -104,6 +116,8 @@ def load_config(path):
         "period_frames": br.getint("period_frames"),
         "periods": br.getint("periods"),
         "queue_periods": br.getint("queue_periods"),
+        "send": None,               # apply_runtime: "hardware" or "software"
+        "rx_name": "from avb.conf",
     }
     cfg["rx_format"] = cfg["tx_format"] = cfg["format"]
     check_config(cfg)
@@ -118,8 +132,9 @@ def sid_str(stream_id):
 
 def apply_runtime(cfg, path=RUNTIME):
     """cfg with the AVDECC entity's run-time choices applied (Phase 10): the
-    listener's binding (rx addr, stream ID, format) and the talker's format,
-    from the JSON avb_entityd writes. No file: cfg unchanged."""
+    listener's binding (rx addr, stream ID, format, name), the talker's format,
+    and whether to send yet and who spaces the packets, from the JSON
+    avb_entityd writes. No file: cfg unchanged."""
     try:
         with open(path) as f:
             rt = json.load(f)
@@ -128,7 +143,7 @@ def apply_runtime(cfg, path=RUNTIME):
     c = dict(cfg)
     rx = rt.get("rx") or {}
     for k_json, k_cfg in (("addr", "rx_addr"), ("streamid", "rx_streamid"),
-                          ("format", "rx_format")):
+                          ("format", "rx_format"), ("name", "rx_name")):
         if rx.get(k_json):
             c[k_cfg] = rx[k_json]
     tx = rt.get("tx") or {}
@@ -136,11 +151,12 @@ def apply_runtime(cfg, path=RUNTIME):
         c["tx_format"] = tx["format"]
     if tx.get("mtt_us"):
         c["mtt_us"] = int(tx["mtt_us"])
+    c["send"] = tx.get("send")
     check_config(c)
     return c
 
 
-def write_runtime(rx=None, tx_format=None, tx_mtt_us=None, path=RUNTIME):
+def write_runtime(rx=None, tx_format=None, tx_mtt_us=None, send=None, path=RUNTIME):
     """Record the entity's choices (see apply_runtime); None keeps a value."""
     try:
         with open(path) as f:
@@ -153,6 +169,8 @@ def write_runtime(rx=None, tx_format=None, tx_mtt_us=None, path=RUNTIME):
         rt.setdefault("tx", {})["format"] = tx_format
     if tx_mtt_us is not None:
         rt.setdefault("tx", {})["mtt_us"] = tx_mtt_us
+    if send is not None:
+        rt.setdefault("tx", {})["send"] = send
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
@@ -179,6 +197,13 @@ def check_config(cfg):
                              f"{', '.join(AAF_FORMATS)}")
     if not 1 <= cfg["mtt_us"] <= 1_000_000:
         raise SystemExit(f"avb_net: mtt_us {cfg['mtt_us']}: 1..1000000")
+    if cfg["send"] not in (None, "hardware", "software"):
+        raise SystemExit(f"avb_net: send {cfg['send']!r}")
+    if not 0 <= cfg["rx_margin_us"] <= 10000:
+        raise SystemExit(f"avb_net: rx_margin_us {cfg['rx_margin_us']}: 0..10000")
+    if not 0 <= cfg["irq_group_us"] <= 1000:
+        # ptp4l waits 10 ms for its own packets' send times
+        raise SystemExit(f"avb_net: irq_group_us {cfg['irq_group_us']}: 0..1000")
     if not 1 <= cfg["pcp"] <= 7:
         raise SystemExit("avb_net: pcp must be 1..7 (0 is best effort)")
     if not 1 <= cfg["vlan_id"] <= 4094:
@@ -200,8 +225,9 @@ def check_config(cfg):
     if not LINK_PERIODS[0] <= cfg["periods"] <= LINK_PERIODS[1]:
         raise SystemExit(f"avb_net: periods {cfg['periods']}: the link card takes "
                          f"{LINK_PERIODS[0]}..{LINK_PERIODS[1]}")
-    if not 1 <= cfg["queue_periods"] < cfg["periods"]:
-        raise SystemExit("avb_net: queue_periods must be at least 1 and below periods")
+    if not 2 <= cfg["queue_periods"] < cfg["periods"]:
+        # the engine: one plays while the next is made
+        raise SystemExit("avb_net: queue_periods must be at least 2 and below periods")
 
 
 # ----------------------------------------------------------------- numbers
@@ -246,6 +272,15 @@ def cbs_params(cfg):
     hi = math.ceil(MAX_INTERFERING_FRAME * idle / port)
     lo = math.floor(max(frame_bytes(cfg, f) for f in AAF_FORMATS) * send / port)
     return idle, send, hi, lo
+
+
+def hardware_kbps(cfg):
+    """The shaper's rate in the network chip: the stream's own, so its packets
+    leave as evenly as they are due (124 us apart, measured; 125 is due), and
+    1 % over, so that the queue drains. The chip counts the frame and its
+    preamble, not the gap after it."""
+    bits = (max(frame_bytes(cfg, f) for f in AAF_FORMATS) + PREAMBLE) * 8
+    return math.ceil(bits * pdus_per_second(cfg) * 1.01 / 1000)
 
 
 def mqprio_map(pcp):
@@ -294,6 +329,53 @@ def net_commands(cfg):
     }
 
 
+def shaper_command(cfg):
+    """From the kernel's shaper to the network chip's, in place."""
+    idle, port = hardware_kbps(cfg), cfg["link_mbps"] * 1000
+    _, _, hi, lo = cbs_params(cfg)
+    return ["tc", "qdisc", "change", "dev", cfg["parent"], "parent", "100:2", "handle",
+            "200:", "cbs", "idleslope", str(idle), "sendslope", str(idle - port),
+            "hicredit", str(hi), "locredit", str(lo), "offload", "1"]
+
+
+def shape_in_hardware(cfg):
+    """Hand the shaping to the network chip. Only while the link is up: the
+    driver works out the rate from its speed. Returns what the stream table
+    needs to know: "hardware", or "software" when the kernel's shaper stays
+    (a kernel without our macb patch); the engine sends through it then."""
+    r = subprocess.run(shaper_command(cfg), capture_output=True, text=True)
+    if r.returncode == 0:
+        return "hardware"
+    print(f"avb_net: the network chip doesn't take the shaping: {r.stderr.strip()}; "
+          "the kernel goes on doing it", flush=True)
+    return "software"
+
+
+def irq_settings(cfg):
+    """[(file, value)]: look for packets again after irq_group_us, twice in a
+    row without any before interrupts are taken again."""
+    d = f"/sys/class/net/{cfg['parent']}"
+    us = cfg["irq_group_us"]
+    return [(f"{d}/napi_defer_hard_irqs", str(2 if us else 0)),
+            (f"{d}/gro_flush_timeout", str(us * 1000))]
+
+
+def stream_table(cfg):
+    """What fpgamixer-avb-engine receives and sends (its table.h)."""
+    ch = cfg["channels"]
+    name = re.sub(r"[^ -~]", "?", cfg["rx_name"])[:40]
+    lines = ["# Written by avb_net.py; fpgamixer-avb-engine reads it again when it changes.",
+             f"audio {cfg['period_frames']} {cfg['periods']} {cfg['queue_periods']} "
+             f"{cfg['rx_margin_us']}",
+             f"net {cfg['parent']} {vlan_name(cfg)} {cfg['vlan_id']} {cfg['pcp']} "
+             f"{cfg['send'] or 'software'}",
+             f"rx 0 {cfg['rx_streamid']} {cfg['rx_addr']} {cfg['rx_format']} {ch} 0 {name}"]
+    if cfg["send"]:
+        lines.append(f"tx 0 {cfg['tx_streamid']} {cfg['tx_addr']} {cfg['tx_format']} {ch} 0 "
+                     f"{cfg['time_uncertainty_us'] + cfg['mtt_us']}")
+    return "\n".join(lines + ["end", ""])
+
+
 def alsa_conf(cfg):
     """The AAF PCM devices, in alsa-lib's configuration syntax. S32_BE is
     AAF INT_32BIT with bit_depth 24 (the plugin's bit_depth key, our patch)."""
@@ -326,23 +408,26 @@ def bridge_env(cfg):
 
 
 def write_stream_files(cfg, dry=False):
-    """Steps 4 and 5: the ALSA devices and the bridge's arguments. Also what
-    avb_entityd calls after a binding or format change (then it restarts the
-    bridge)."""
+    """Steps 4 to 6: the ALSA devices and the bridge's arguments, and the
+    engine's stream table. Also what avb_entityd calls after a binding or
+    format change; the engine notices by itself."""
     text = alsa_conf(cfg)
     env = bridge_env(cfg)
+    table = stream_table(cfg)
     if dry:
         print(f"  (would write {ALSA_OUT}:)\n" + text)
         print(f"  (would write {BRIDGE_ENV}: {env.strip()})")
+        print(f"  (would write {STREAM_TABLE}:)\n" + table)
         return
-    for path, content in ((ALSA_OUT, text), (BRIDGE_ENV, env)):
+    for path, content in ((ALSA_OUT, text), (BRIDGE_ENV, env), (STREAM_TABLE, table)):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
             f.write(content)
         os.replace(tmp, path)
-    print(f"avb_net: wrote {ALSA_OUT} (avb_tx {cfg['tx_format']}, avb_rx {cfg['rx_format']} "
-          f"from {cfg['rx_streamid']} on {vlan_name(cfg)}) and {BRIDGE_ENV} ({env.strip()})",
+    print(f"avb_net: wrote {STREAM_TABLE} (sending "
+          f"{cfg['tx_format'] + ', spaced by ' + cfg['send'] if cfg['send'] else 'nothing yet'}; "
+          f"receiving {cfg['rx_format']} from {cfg['rx_streamid']}), {ALSA_OUT} and {BRIDGE_ENV}",
           flush=True)
 
 
@@ -434,7 +519,18 @@ def main(argv=None):
     for c in cmds["qdiscs"]:
         _run(c, dry)
 
-    # 4. ALSA devices, 5. the bridge's geometry and formats (P9.7, Phase 10)
+    # 7. fewer receive interrupts. Not worth failing for.
+    for path, value in irq_settings(cfg):
+        print(f"  {value} > {path}", flush=True)
+        if not dry:
+            try:
+                with open(path, "w") as f:
+                    f.write(value)
+            except OSError as e:
+                print(f"avb_net: {path}: {e}", flush=True)
+
+    # 4. ALSA devices, 5. the bridge's geometry and formats (P9.7, Phase 10),
+    # 6. the engine's stream table
     write_stream_files(apply_runtime(cfg), dry)
     return 0
 

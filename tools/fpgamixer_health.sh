@@ -18,7 +18,7 @@ echo "== load $(cut -d' ' -f1-3 /proc/loadavg), mem free $(awk '/MemAvailable/ {
 echo "== services (state, restarts since boot)"
 for u in fpgamixer-osc fpgamixer-ptp4l fpgamixer-phc2sys fpgamixer-mediaclock \
          fpgamixer-usb-gadget fpgamixer-usb-bridge fpgamixer-usbhost-bridge \
-         fpgamixer-avb-net fpgamixer-avb-entity fpgamixer-avb-bridge; do
+         fpgamixer-avb-net fpgamixer-avb-entity fpgamixer-avb-engine; do
     s=$(systemctl show "$u" -p ActiveState -p SubState -p NRestarts 2>/dev/null |
         tr '\n' ' ' | sed "s/ActiveState=//; s/SubState=//; s/NRestarts=/restarts /")
     # a one-time setup (Type=oneshot, RemainAfterExit) reads "active exited": done, not down
@@ -49,7 +49,7 @@ echo "== bridges (latest status line per direction: cumulative since the process
 # A direction that moved nothing in its last 10 s is flagged (H-F5: the AVB
 # talker's stall showed only as climbing "coarse fixes").
 stopped=
-for u in fpgamixer-usb-bridge fpgamixer-usbhost-bridge fpgamixer-avb-bridge; do
+for u in fpgamixer-usb-bridge fpgamixer-usbhost-bridge fpgamixer-avb-engine; do
     l=$(journalctl -u "$u" -b -n 400 --no-pager -o cat 2>/dev/null | grep 'xruns' |
         awk '{ d = $1 " " $2; last[d] = $0; if (!(d in seen)) { seen[d] = 1; order[n++] = d } }
              END { for (i = 0; i < n; i++) { s = last[order[i]]

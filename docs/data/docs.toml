@@ -394,6 +394,13 @@ role = "design"
 state = "current"
 about = "Device discovery, the port pool (wide DMA link), the 48 x 32 x 32 core, the board as AVDECC controller"
 
+
+[[doc]]
+path = "docs/avb_engine_proposal_2026-12-21.md"
+role = "design"
+state = "current"
+about = "The AVB engine: where today's bridge spends its CPU, the replacement for 8 + 8 streams, the hardware shaper question, steps E0-E3"
+
 [[doc]]
 path = "docs/avb_switch_status_2026-12-18.md"
 role = "status"

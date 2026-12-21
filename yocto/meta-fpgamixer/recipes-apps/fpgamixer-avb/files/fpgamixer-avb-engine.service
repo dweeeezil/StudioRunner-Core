@@ -1,0 +1,22 @@
+[Unit]
+Description=FPGAmixer AVB engine: AAF streams <-> link #2 (FPGAmixerLink2)
+# Design: docs/avb_engine_proposal_2026-12-21.md (step E3). What to receive and
+# send is in /run/fpgamixer/avb-streams, written by fpgamixer-avb-net at boot and
+# by avb_entityd on every change; the engine notices changes by itself, so
+# nothing has to restart it. Its clock is the network's (/dev/ptp0).
+Requires=fpgamixer-avb-net.service
+After=fpgamixer-avb-net.service sound.target
+Conflicts=fpgamixer-avb-bridge.service
+# so that the bridge has let go of the link's sound card before the engine opens
+# it (2026-12-21: "Device or resource busy", then the restart a second later)
+After=fpgamixer-avb-bridge.service
+
+[Service]
+# root: AF_PACKET sockets, real-time priority
+ExecStart=/usr/bin/fpgamixer-avb-engine
+Restart=always
+# soon: the Mac stops sending when our stream is away for long
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

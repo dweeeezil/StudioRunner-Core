@@ -158,13 +158,13 @@ The board already has its own AVDECC entity (`avdecc_entity.py`, one talker and 
 | Limit | 8 + 8 | 16 + 16 |
 |---|---|---|
 | **Network:** a class A talker stream of 8 channels takes ~16.5 Mb/s (S32_BE); gigabit allows 750 Mb/s of class A | 132 Mb/s: fine | 264 Mb/s: fine |
-| **Pool ports** (with the computer 16/8, the 18i20 18/20, the M2 2/2) | ~100 in, ~94 out | ~164 in, ~158 out: fits the **192** (U19) |
+| **Pool ports** (with the computer 16/8, the 18i20 20/20 as measured in §12.7, the M2 2/2) | 102 in, 94 out | 166 in, 158 out: fits the **192** (U19) |
 | **CPU:** each stream moves 8,000 packets/s each way. Today's bridge is one alsa-plugins AAF device per stream, one system call per packet, its cost not measured | needs the engine below | needs the engine below, and measuring |
 | **The core:** it takes at most 48 inputs and feeds at most 32 outputs at once | already more than the core can use at once | twice that |
 
 - **What more streams buy:** not more audio at once (the core caps that), but more *devices* at once. Each AVB device sends its own streams, so 8 listener streams means hearing from 8 devices together, even if only a couple of channels of each are used.
 - **Streams run only when connected.** An idle stream costs no CPU and reserves no bandwidth.
-- **The AVB engine (part of D5):** one process for all streams instead of one AAF device per stream, using batched packet I/O (a packet ring for receiving, `sendmmsg` for sending: one wake-up per period instead of per packet). The GEM's credit-based shaper already spaces the packets on the wire (`avb_net.py`), so batching costs no timing accuracy. This also replaces the third-party AAF plugin with our own standard AAF code (no device-specific code, U10). D0 measures today's per-stream cost to size it.
+- **The AVB engine (part of D5):** one process for all streams instead of one AAF device per stream, using batched packet I/O (a packet ring for receiving, `sendmmsg` for sending: one wake-up per period instead of per packet). The kernel's credit-based shaper spaces the packets on the wire (`avb_net.py`). *Corrected 2026-12-21: this said the GEM does it in hardware; on this chip it runs in software and costs CPU per packet.* Designed in `avb_engine_proposal_2026-12-21.md`. This also replaces the third-party AAF plugin with our own standard AAF code (no device-specific code, U10). D0 measures today's per-stream cost to size it.
 - **16 + 16:** possible on the network, and with the engine probably on the CPU. The pool is **192 ports each way (U19)**, so going from 8 + 8 to 16 + 16 is software only, once D0 and D5 show the CPU can carry it.
 
 Four or more class A talker streams change `avb.conf`'s shaper reservation (`idleslope_kbps`, today 20,000 for one stream), and `msrp.py` declares one stream per connection.
@@ -196,6 +196,8 @@ Four Cortex-A53 cores (one core = 100 %, all four = 400 %). The costs, from what
 | The computer link (16 + 8) | no resampling (the Mac follows the board's pitch servo); copying only | a few % |
 | AVB, 8 + 8 streams (U14) | today's 1 + 1 not measured; one AAF device per stream, a system call per packet, 8,000 packets/s each way per stream | **unknown: measure (D0)**; the batched engine (§4.2) is the plan |
 | OSC server, meters, AVDECC, gPTP, media clock | today's baseline, not measured as a whole | measure (D0) |
+
+**Measured since (2026-12-21, §12.7): AVB is the larger problem, not the resampler.** The estimates here are kept as written.
 
 **My reading:** the counts are fine on paper except for the USB host resampling, which with today's resampler would take over a third of the whole CPU for the 18i20 alone. That's the one thing to fix, and it's very fixable:
 
@@ -332,3 +334,131 @@ D1 and D2 give visible results on the current hardware before any FPGA work. D3 
 - Sample rates other than 48 kHz. A device that only runs at 44.1 or 96 kHz is listed with `clock: unsupported`.
 - Controlling devices' own settings (preamp gain, phantom power, internal routing): ruled out by U10 (no device-specific code). They are set on the device or with its maker's app.
 - MIDI over the same devices.
+
+---
+
+## 12. D0 plan: measure first (2026-12-15, for the user's review)
+
+D0 builds nothing for the image. It answers four questions before any design work starts:
+
+1. Does the 18i20 (3rd gen) work on the board as a plain class-compliant device, next to the M2?
+2. What does resampling cost per channel, with today's resampler and with cheaper ones, and at what quality?
+3. What does today's AVB bridge cost per stream?
+4. How much CPU is left with everything running?
+
+### 12.1 The 18i20 (no build; the user, on the current image)
+
+- On the 18i20: switch off mass storage mode once (hold 48V while powering on).
+- Plug it into the board's second Type-A port, the M2 staying in the first.
+- On the board: `lsusb` (both on the hub), `/proc/asound/cards` (two cards), the 18i20's `stream0` (expect 18 capture and 20 playback channels at 48 kHz).
+- One by-ear check: `speaker-test` on its first output pair while the M2's bridge keeps running (the hub carries both; no dropouts on either).
+
+The USB host bridge only opens the card named `M2` (`usbhost.conf`), so the 18i20 is free for the test.
+
+### 12.2 The resampler benchmark (a test binary, built on the VM)
+
+`test_bridge_rate --bench` today runs 2 channels of libsamplerate only. It gains:
+
+- **A channel count:** 2, 8, 20 and 38 channels (38 = the 18i20 both ways), reported as % of one core per channel.
+- **A quality figure** for each converter: a sine through it at +100 ppm, at 1 kHz, 10 kHz and 18 kHz, and the error against a fitted ideal sine (SNR in dB). Cost alone would favour a converter that just sounds worse.
+- **Two cheaper candidates** next to libsamplerate "fastest":
+  - **speexdsp's resampler** (in oe-core, NEON on aarch64): off the shelf.
+  - **Our own polyphase prototype** (`bridge_rate_poly.c`, same `bridge_rate` interface as today's stage, so a drop-in): a windowed-sinc filter table computed once; for each output frame the filter for that frame's phase is computed once and then applied to every channel, so the per-channel cost is a short multiply-accumulate that the compiler turns into NEON. Its taps are set so its quality at least matches libsamplerate "fastest".
+- Quality numbers are the same on any machine, so they're measured on the VM. **Cost is only meaningful on the board's A53s.**
+
+### 12.3 AVB and the whole system (no build)
+
+With today's services running and in use (the Mac streaming AVB both ways, the M2 bridge running, the app connected with meters): `top` in batch mode over 30 s. It gives each process's share, so today's AVB bridge cost per stream (one each way) and the idle CPU left.
+
+### 12.4 Getting the binary to the board
+
+Copy one file: the binary is in `build/d0/` on the PC, and `scp` takes it straight to the board. Nothing in the image changes. (Decided by the user, 2026-12-15. Since 2026-12-18 the board, the Mac and the PC share the AVB switch's network, so the PC reaches the board at `10.0.0.2` itself; before that only the Mac could.) A new image was the alternative: not worth it for one benchmark, and a reflash resets the saved routing.
+
+### 12.5 What D0 decides
+
+- The resampler for D5 (and whether its prototype becomes the real stage).
+- Whether 16 + 16 AVB streams look affordable, and how urgent the batched AVB engine is.
+- Whether the 18i20 needs anything beyond U10's "plain class compliant".
+
+The results go into this section, and the facts database records the measurements' doc.
+
+### 12.6 D0 built, and the quality results (2026-12-15)
+
+**Built:**
+
+- `fpgamixer-bridge-core/bridge_rate_poly.{c,h}`: the polyphase prototype (64 taps × 256 phases by default, Kaiser β 9, cutoff 0.90 of Nyquist; the filter computed once per output frame and applied to every channel). Not used by any bridge.
+- `fpgamixer-bridge-core/bench_rate.c`: the benchmark (`quality`, `cost [seconds]`, or both).
+- `recipes-apps/fpgamixer-rate-bench`: builds it with the board's toolchain, with speexdsp 1.2.1's `resample.c` compiled in from its release tarball (NEON on), so the binary needs only libsamplerate, which the image has (0.2.2). Not in any image; `do_deploy` puts the binary in `deploy/images/`. Its inner loops use NEON (`fmla v.4s` in `rate_poly_process`).
+- The binary: `build/d0/fpgamixer-rate-bench` on the PC (not in git), MD5 `1e212e12ea845b6efc65ad835712053e`.
+
+**Quality** (run under QEMU on the VM: the same binary as on the board, and the numbers don't depend on the CPU). A −6 dBFS sine at +100 ppm; SNR in dB against the fitted ideal sine, gain in dB in brackets. Channel 1 stayed exactly silent for every stage.
+
+| Stage | 1 kHz | 10 kHz | 18 kHz | 20 kHz |
+|---|---|---|---|---|
+| lsr-fastest (today) | 119.7 (0.00) | 107.1 (0.00) | 97.7 (−0.51) | 96.1 (**−6.27**) |
+| lsr-medium | 135.5 | 128.5 | 120.5 | 118.9 |
+| spx-5 | 112.1 | 113.8 | 105.6 | 105.5 |
+| spx-8 | 120.8 | 113.4 | 109.5 | 104.6 |
+| **poly-64** | 106.5 | 105.8 | 105.4 | 98.0 (−0.07) |
+| poly-32 | 98.4 | 99.4 | 98.2 | 95.0 (−1.22) |
+
+- Every stage is far below audibility (100 dB SNR is about the 24-bit converters' own noise floor at −6 dBFS).
+- Today's stage cuts 6 dB at 20 kHz (its passband ends at 80 % of Nyquist). poly-64 is flat to 20 kHz and at least as clean from 10 kHz up.
+- poly-64's ~106 dB ceiling comes from interpolating between 256 table rows; more rows would raise it, if it ever mattered.
+
+**Cost:** to be measured on the board (§12.1–12.3, the user's bench, run from the PC). `cost 2` (2 s of audio per run) is enough and should take about a minute; `cost 10` would take several. Under QEMU the timings mean nothing.
+
+### 12.7 Bench results (2026-12-21, the user's run, from the PC)
+
+**The 18i20 enumerates as a plain class-compliant device next to the M2.** Both sit on the same hub at high speed (`1.1` and `1.2`), and the card id is `USB`. At 44.1 / 48 kHz it offers **20 playback and 20 capture channels**, not 18 capture as assumed (the extra two are probably its loopback pair, not checked). S32_LE, 24 bits, asynchronous, implicit feedback. At 88.2 / 96 kHz it is 18 + 18, at 176.4 / 192 kHz 10 + 10. Pool totals: 102 in / 94 out with 8 + 8 AVB streams, 166 / 158 with 16 + 16, so 192 still holds.
+
+**Not shown yet:** that it plays (the tone test isn't in the terminal), and that the M2 is undisturbed while it does. The M2 log that was captured is from process 327, but the running bridge was 323, so it is from another start of the bridge, probably an earlier boot (the command lacked `journalctl -b`).
+
+**Resampler cost**, % of one A53 core for all the channels together. First run with audio playing, second without:
+
+| Stage | 2 ch | 8 ch | 20 ch | 38 ch |
+|---|---|---|---|---|
+| lsr-fastest (today) | 7.5 / 9.4 | 28.4 / 35.7 | 62.6 / 64.1 | 120.4 / 109.3 |
+| spx-5 | 8.2 / 8.0 | 32.8 / 32.1 | 82.9 / 80.9 | 158.4 / 154.5 |
+| **poly-64** | 9.8 / 9.6 | 11.7 / 11.4 | **23.1 / 22.6** | 46.0 / 45.2 |
+| poly-32 | 5.2 / 5.1 | 6.4 / 6.3 | 12.6 / 12.4 | 25.3 / 24.5 |
+
+(lsr-medium and spx-8 cost 140-300 % at 20-38 channels: out.)
+
+- **The 18i20, 20 + 20 channels:** ~46 % of a core with poly-64, against ~127 % with today's stage: **2.8 times cheaper**. §6 hoped for about ten times and well under 1 % per channel; it is 1.1-1.2 %.
+- **At 2 channels poly-64 is no cheaper than today's stage** (its loop only pays off across many channels), so the M2 gains nothing from it as written.
+- speexdsp is dearer than libsamplerate from 20 channels up: dropped.
+- The prototype is plain C. A hand-written NEON loop may improve it; not tried.
+
+**The whole system**, `top` over 30 s, % of one core:
+
+| Process | % |
+|---|---|
+| **AVB bridge** (1 stream in + 1 out) | **52.7** |
+| USB host bridge (M2, 2 + 2, resampled) | 20.2 |
+| OSC server (largest `python3`) | 3.2 |
+| USB device bridge (8 + 8) | 1.9 |
+| Everything else | ~2 |
+| **Total** | **~80 of 400** |
+
+- `top`'s summary line says only 3.5 % of the CPU (14 % of one core) was busy, which contradicts the ~80 % its processes add up to. The per-process figures are the ones used here: the M2 bridge's 20.2 % agrees with the benchmark (two directions at 7.5-9.4 % each). The likely reason: this kernel samples CPU use 250 times a second, and work repeating every 2 ms can fall between the samples (`avb_engine_proposal_2026-12-21.md` §1).
+- The AVB bridge's accumulated CPU time (30 min 20 s in 61 min of uptime) gives the same ~50 %, so it is not a momentary peak.
+
+**What it means:**
+
+| Load, % of one core (400 available) | Today's code | With poly-64 |
+|---|---|---|
+| 18i20 (20 + 20) | ~127 | ~46 |
+| M2 | ~20 | ~20 |
+| Computer (16 + 8), server, the rest | ~8 | ~8 |
+| **Everything but AVB** | **~155** | **~74** |
+| AVB 8 + 8, today's bridge (8 x 52.7) | **~420** | ~420 |
+
+*Measured better since (`avb_engine_proposal_2026-12-21.md` §8): with the kernel's work included, today's bridge takes 84 %, not 53 %, so 8 + 8 would need ~675 %.*
+
+1. **8 + 8 AVB streams can't run on today's bridge:** it would need more than the whole CPU by itself. The batched engine (§4.2) is required, not an optimisation. Even 4 + 4 would take ~210 %.
+2. **Target for the engine:** to keep the whole system near half the CPU (200 %), 8 + 8 has to fit in ~125 %, i.e. ~16 % per in + out pair, **about 3.4 times cheaper than today**. 16 + 16 in the same budget needs ~6.7 times.
+3. **The resampler for D5 is the polyphase stage**, on cost and on quality (§12.6). It needs the full unit tests before it goes into a bridge.
+4. AVB is the largest unknown left in the plan, so the engine should be prototyped and measured **before D3**, not first met in D5. The plan: `avb_engine_proposal_2026-12-21.md`.
+
+**The 18i20 playing (2026-12-21):** `speaker-test` streamed a stereo tone to it for 30 s at 48 kHz without an xrun. **Not shown:** that it was heard (nothing was plugged into its outputs), and that the M2 bridge ran on undisturbed: its log was only read minutes later (clean: 48,000 frames/s, no new xruns between the two readings).
