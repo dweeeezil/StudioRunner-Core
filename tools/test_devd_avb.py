@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import avb_entityd as E                              # noqa: E402
 import devd                                          # noqa: E402
 import devd_pool as P                                # noqa: E402
-from test_avdecc_controller import A, B, BOARD, Bench, OtherController, ClockEntity, ClockModel  # noqa: E402
+from test_avdecc_controller import (A, B, BOARD, Bench, OtherController, ClockEntity,  # noqa: E402
+                                    ClockModel, OwnControllerEntity)
 from test_devd_scan import FakeFs                    # noqa: E402
 
 AID, BID = f"avb:{A:016x}", f"avb:{B:016x}"
@@ -223,6 +224,19 @@ class Automatic(Case):
         self.d.reconcile()
         self.assertEqual(len(self.sent), 2)
 
+    def test_a_talker_that_refuses_the_board_is_tried_once(self):
+        """macOS's talker (ACMP 16): no retry every CONNECT_RETRY_S."""
+        self.b.remote(A, "Mac", entity_cls=OwnControllerEntity)
+        self.settle()
+        self.in_use(f"{AID}@input:0")
+        for _ in range(4):
+            self.settle(8.0)
+        self.assertEqual(self.sent, [f"connect {AID} out 0"])
+        stream = next(s for s in self.dev(AID)["streams"] if s["direction"] == "input")
+        self.assertEqual(stream["reason"], "own controller")
+        line = f"connect {AID} input 0"
+        self.assertEqual(self.d.command(line + " take"), f"{line}: own controller")
+
     def test_the_clock_follows_after_an_automatic_connect(self):
         r = self.b.remote(A, "Interface", entity_cls=ClockEntity, cls=ClockModel)
         self.settle()
@@ -231,6 +245,103 @@ class Automatic(Case):
         self.assertEqual(r.e.sets, (1,))
         self.assertEqual(self.dev(AID)["clock"], "board")
         self.assertEqual(self.ports(AID, "outputs"), list(range(13, 21)))   # fed, to follow
+
+
+class ComingBack(Case):
+    """macOS gives itself a new entity id and model id each time the board is
+    enabled on the Mac (bench 2026-12-22): a device is known by its MAC."""
+
+    A2 = A + 1                                   # the same model id (model() keeps the top 48 bits)
+
+    def test_back_with_a_new_entity_id_keeps_its_id_and_routing(self):
+        r = self.b.remote(A, "Mac")
+        self.settle()
+        self.in_use(f"{AID}@input:0")
+        self.settle()
+        self.assertEqual(self.ports(AID, "inputs"), list(range(13, 21)))
+        r.e.stop()                                                # unticked in the browser
+        self.settle()
+        self.assertIsNone(self.dev(AID))
+        self.b.remote(self.A2, "Mac", mac=r.mac)                  # ticked again: a new entity id
+        self.settle()
+        self.settle()                                             # found, then connected
+        self.assertIsNone(self.dev(f"avb:{self.A2:016x}"))
+        self.assertEqual(self.ports(AID, "inputs"), list(range(13, 21)))
+        self.assertEqual(self.sent[-1], f"connect avb:{self.A2:016x} out 0")   # in its own terms
+        line = f"disconnect {AID} input 0"
+        self.assertEqual(self.d.command(line), f"{line}: asked")
+        self.assertEqual(self.sent[-1], f"disconnect avb:{self.A2:016x} out 0")
+
+    def fake(self, *devs, sink=None):
+        return {"version": 1, "board": {"entity_id": f"{BOARD:016x}", "sink": sink},
+                "devices": [{"id": i, "entity_id": i[4:], "name": "Mac", "mac": mac[0],
+                             "model_id": mac[1], "state": "ready", "clock": "board",
+                             "streams": [{"direction": "out", "index": 0, "name": "", "reason": None,
+                                          "channels": ["Out 1"], "format": "0", "connected": None}]}
+                            for i, *mac in ((d[0], d[1], d[2] if len(d) > 2 else "0200000000000001")
+                                            for d in devs)]}
+
+    def devd_with(self, avb, state=None, saved=None):
+        return devd.Devd(fs=FakeFs({}, {}), segments=P.TODAY, run_dir=self.run, state=state,
+                         strings_for=None, unit=lambda *a: None, avb_read=lambda: avb[0],
+                         avb_send=self.sent.append, clock=lambda: 0.0,
+                         save=saved.append if saved is not None else None)
+
+    def ids(self, d):
+        d.reconcile()
+        return [x["id"] for x in d.avb_devices()]
+
+    def test_known_across_a_restart_of_devd(self):
+        avb, saved = [self.fake(("avb:00000000000000a1", "02:00:00:00:00:a1"))], []
+        self.ids(self.devd_with(avb, saved=saved))
+        avb[0] = self.fake(("avb:00000000000000a2", "02:00:00:00:00:a1"),
+                             sink={"talker": "00000000000000a2", "stream": 0, "id": "avb:00000000000000a2"})
+        d = self.devd_with(avb, state=saved[-1])
+        self.assertEqual(self.ids(d), ["avb:00000000000000a1"])
+        self.assertEqual(d._sink(), ("avb:00000000000000a1", 0))
+
+    def test_two_at_once_with_one_mac_and_model(self):
+        for order in ((0, 1), (1, 0)):                        # whatever order the controller lists them in
+            devs = [("avb:00000000000000a1", "02:00:00:00:00:a1"), ("avb:00000000000000a2", "02:00:00:00:00:a1")]
+            avb = [self.fake(*(devs[i] for i in order))]
+            d = self.devd_with(avb, state={"version": 1, "avb": {"02:00:00:00:00:a1": "avb:00000000000000a1"}})
+            self.assertEqual(sorted(self.ids(d)), ["avb:00000000000000a1", "avb:00000000000000a2"])
+            self.assertEqual(d._cid("avb:00000000000000a1"), "avb:00000000000000a1")   # the original keeps it
+
+    def test_back_with_a_new_model_id_too(self):
+        """The bench: entity …0134 / model …0025, then …0135 / model …0026."""
+        avb = [self.fake(("avb:00000000000000a1", "02:00:00:00:00:A1", "0200000000000025"))]
+        d = self.devd_with(avb)
+        self.ids(d)
+        avb[0] = self.fake(("avb:00000000000000a2", "02:00:00:00:00:a1", "0200000000000026"))
+        self.assertEqual(self.ids(d), ["avb:00000000000000a1"])
+        self.assertEqual(d._cid("avb:00000000000000a1"), "avb:00000000000000a2")
+
+    def test_another_mac_is_another_device(self):
+        avb = [self.fake(("avb:00000000000000a1", "02:00:00:00:00:a1"))]
+        d = self.devd_with(avb)
+        self.ids(d)
+        avb[0] = self.fake(("avb:00000000000000b1", "02:00:00:00:00:b1"))
+        self.assertEqual(self.ids(d), ["avb:00000000000000b1"])
+
+    def test_old_mac_and_model_keys_are_dropped(self):
+        d = self.devd_with([self.fake()], state={"version": 1, "avb": {
+            "02:00:00:00:00:a1/0200000000000001": "avb:00000000000000a1"}})
+        self.assertEqual(d.avb_known, {})
+
+    def test_forgotten_it_comes_back_new(self):
+        avb = [self.fake(("avb:00000000000000a1", "02:00:00:00:00:a1"))]
+        d = self.devd_with(avb)
+        self.ids(d)
+        avb[0] = self.fake()
+        self.ids(d)
+        self.assertEqual(d.command("forget avb:00000000000000a1"), "forgot avb:00000000000000a1")
+        avb[0] = self.fake(("avb:00000000000000a2", "02:00:00:00:00:a1"))
+        self.assertEqual(self.ids(d), ["avb:00000000000000a2"])
+
+    def test_a_device_without_mac_or_model_keeps_the_controllers_id(self):
+        avb = [{"version": 1, "board": {"sink": None}, "devices": [{"id": "sim:x", "name": "X", "streams": []}]}]
+        self.assertEqual(self.ids(self.devd_with(avb)), ["sim:x"])
 
 
 class Commands(Case):

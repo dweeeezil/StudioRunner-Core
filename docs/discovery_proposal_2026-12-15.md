@@ -937,7 +937,7 @@ Tests: `test_avdecc_probe` (6), against our own entity through a stand-in socket
    - If macOS hasn't connected the board yet, the Mac shows `available` (no ports): note it and go on.
 3. **The controller's own log** (read-only):
    ```powershell
-   ssh -t amd-edf@10.0.0.2 'sudo journalctl -b -u fpgamixer-avb-entity --no-pager | grep -E "avdecc-ctl|fault"'
+   ssh -t amd-edf@10.0.0.2 'sudo journalctl -b -u fpgamixer-avb-entity --no-pager | grep -e avdecc-ctl -e fault'
    ```
    Expect "found …", then "… read: 'StudioRunner AVB', 1 talker / 1 listener stream(s)", and no "controller fault".
 4. **§14.7 step 1, the name and the alias.** From the PC:
@@ -965,3 +965,129 @@ Tests: `test_avdecc_probe` (6), against our own entity through a stand-in socket
    ssh -t amd-edf@10.0.0.2 'sudo reboot'
    ```
    The alias and the routing come back, and the board reconnects what's routed. If the Mac stops sending, unplug its network cable briefly.
+
+**Bench results (2026-12-22):**
+
+- **Flashing:** the first boots stopped in U-Boot. It printed "Sdhci card detect state not stable", then "probe failed", so Linux never started and nothing answered on 10.0.0.2. The first-stage loader had read the same card fine. Reseating the card fixed it. If the board is silent after a flash, check the serial console (COM4) for this line first.
+- **Step 2:**
+  - The Mac is listed as "StudioRunner AVB", `ready`, with `Out 1–8` / `In 1–8`. Both streams are `connected` `board`, `clock` `board`, and the board's sink is the Mac.
+  - devd gives it ports 13–20 both ways. There's no "network" device.
+  - All services have 0 restarts; the AVB engine runs at 48 kHz both ways; the media clock is locked.
+  - **One fault:** the Mac's listener showed `reason` `"format"` while it was listening to the board.
+    - **Cause:** the board's talker starts at the config's first format, `S24_3BE`, AEM `0205031802006000`. macOS sets it to the 32-bit form `0205021802006000` (SET_STREAM_FORMAT), the only one its listener takes. The controller had read the board's descriptor before that, and nothing told it of the change.
+    - **Fix:** the entity now sends a SET_STREAM_FORMAT notification to the other registered controllers. The controller applies such notifications, and after registering asks each stream's format again (GET_STREAM_FORMAT), in case it changed during the read.
+    - Three tests (`FormatChanges`); four mutants added to `d2_controller.json`, all caught by hand; all 762 tools tests pass on Linux.
+    - **Effect on this image:** the stream is shown `format`, and `device/connect` of the Mac's listener would be refused. Nothing that is connected is touched. Steps 3–9 don't depend on it. The fix is in the next image.
+- **Step 3:** passed. The controller found the board's own entity and the Mac and read both (1 talker / 1 listener each); no faults. (The command first given had a `grep -E "a|b"`: Windows PowerShell drops the inner quotes, and the board ran `fault` as a command. It's now `grep -e a -e b`.)
+- **Step 4:** passed. The echo came back as sent, then `config/changed`.
+- **Step 5:** passed. With MacBook Pro · Out 1 on input 1 and an output on MacBook Pro · In 1, the app's meter and the Mac's both showed the audio.
+- **Step 6: the board can disconnect the Mac's talker but can't connect it again.**
+  - `device/disconnect … input 0` worked (echo, `config/changed`, silence). The routing stayed and the board didn't reconnect by itself.
+  - Then `device/connect` was echoed, but no `config/changed` followed.
+  - The journal shows every attempt, the command's and devd's retries every 10 s, ending in `CONNECT_RX_RESPONSE status 16`. That is **CONTROLLER_NOT_AUTHORIZED**, from the Mac's talker (its CONNECT_TX_RESPONSE, passed on by the board's listener). macOS's talker takes connections only from macOS's own controller (`5ce91e…`, which registers with the board).
+  - So for the Mac:
+    - the board's automatic connect never worked for its talker; macOS had connected it itself;
+    - a DQ2 hand-over away from the Mac can only be undone in the Mac's Network Device Browser.
+  - **Fix (the user's choice: mark it):** a stream whose connect gets ACMP 16 gets the reason `"own controller"`, so devd stops retrying and `device/connect` is refused, even with `take`.
+    - The reason isn't shown while the stream is connected, and it clears when the device restarts or is read again.
+    - It's generic: any device that answers 16, not only macOS.
+    - Five tests (`OwnControllerOnly`, and devd's one try); four mutants added to `d2_controller.json`, all caught by hand. All 767 tools tests pass on Linux.
+    - The OSC Standard and the controller spec list the reason; the spec says to warn before disconnecting a Mac's stream.
+    - In the next image.
+  - To restore it on the Mac: Audio MIDI Setup, Network Device Browser, untick the board and tick it again. That brought the AVB connections back (both ways, 32-bit), but see the next point.
+- **macOS's entity id isn't stable (answers §14.7 step 8).**
+  - The re-tick made macOS depart as `…0132` and come back as `…0133`, the same name and MAC. It was `…00ae` on the dump's day.
+  - macOS seems to count up its entity id each time the board is enabled.
+  - Today's devices are keyed by entity id, so the app showed the routed input "disconnected": the old device was missing, and the new one was another device with new endpoints.
+  - **Fix (the user's choice: by MAC and model):**
+    - The controller's report gives each device's `mac` and `model_id`. devd remembers each `<mac>/<model id>` with the id it was first known by, in its state file, and lists a returning entity under that id. It translates back to the entity's own id only in commands to the controller.
+    - The server, the endpoints and the routing see the same device. `forget` ends it: back again, it is new.
+    - Two entities with one MAC and model at once: the original keeps the id, the other is new.
+    - A sink still bound to the departed entity is the returning device's own, so it doesn't count as "in use" (DQ2).
+    - Five tests (`test_devd_avb.ComingBack`); eight mutants added to `d2_devd.json`, all caught by hand (one after the two-at-once test was made to check both orders). All 772 tools tests pass on Linux.
+    - The OSC Standard's `id` row and the controller spec say so.
+    - In the next image. *Replaced by the MAC alone after d2b's bench (§14.12): macOS changes its model id too.*
+
+### 14.12 The second image (d2b) and its bench
+
+**The image:** `build/sd/d2b-avb-20261222.wic.xz`, 109,465,600 bytes, MD5 `e5b177e62876d2bae2aa7a30f9d54e4f`, the same on both ends, `xz -t` OK. 15,143 tasks, all succeeded.
+
+**What is in it:** d2's image, plus the three fixes from §14.11's bench: format notifications, the `"own controller"` reason, and AVB devices recognised by MAC and model.
+
+**Checked inside:**
+- Same as d2's: the boot partitions' files, the kernel and all of `/etc`; the root file system is clean.
+- Exactly the four fixed files differ (`avdecc_controller.py`, `avdecc_entity.py`, `avdecc_pdu.py`, `devd.py`), plus `VERSION` (`26567bd-dirty`), and they match the repo.
+- The image's own server, in simulation on the VM, lists `sim:mac` with both streams connected and no reason; no errors.
+
+**The bench** (the user; about 10 minutes, the Mac only). Steps 1–5 of §14.11 passed, and these fixes don't change them, so this repeats only what the fixes touch.
+- Flash it onto the card that is in the board (d2's): d1's card stays the fallback. Push the card in firmly; the first d2 boots failed on its seating.
+- The card starts blank again, so the alias and the routing are gone.
+
+1. **Flash, full power-off, boot, forget the old key:**
+   ```powershell
+   ssh-keygen -R 10.0.0.2
+   ```
+2. **The Mac's streams:**
+   ```powershell
+   ssh -t amd-edf@10.0.0.2 'cat /run/fpgamixer/avb-devices.json'
+   ```
+   Expect the Mac with `mac` and `model_id`, both streams `connected` `board`, both `reason` `null` (the format fix), and `clock` `board`.
+3. **Alias, routing, audio** (§14.11 steps 4–5 again, to have something routed): the alias from the console, then input channel 1 from MacBook Pro · Out 1 and an output to MacBook Pro · In 1. Both meters move.
+4. **Disconnect, then try to connect** (step 6 again). In the console:
+   ```text
+   /mixer/device/disconnect "<the Mac's id>" input 0
+   /mixer/device/connect "<the Mac's id>" input 0
+   ```
+   - Expect, for each, the echo and then `config/changed`.
+   - After the connect, step 2's command shows the Mac's `out` stream with `reason` `"own controller"`.
+   - The journal shows a single status 16, with no retries:
+     ```powershell
+     ssh -t amd-edf@10.0.0.2 'sudo journalctl -b -u fpgamixer-avb-entity -u fpgamixer-devd --no-pager -n 20'
+     ```
+5. **Restore it on the Mac:** Audio MIDI Setup, Network Device Browser, untick the board and tick it again.
+   - macOS comes back with a new entity id (step 2 shows it as `entity_id`).
+   - **In the app nothing changes:** the same device, its alias, and input channel 1 plays again without being touched.
+6. **Restart the Mac** (§14.7 step 8). Afterwards the same as step 5: the same device, and its routing plays.
+7. **Reboot the board** (§14.7 step 7):
+   ```powershell
+   ssh -t amd-edf@10.0.0.2 'sudo reboot'
+   ```
+   The alias and the routing come back and play. If the Mac stops sending, unplug its network cable briefly.
+
+**Bench results (2026-12-22):**
+
+- **Steps 1–2:** passed. The Mac (`…0135`) has its `mac` and `model_id`, both streams are `connected` `board` with `reason` `null` (the format fix works), and its `clock` is `board`.
+- **The recognition by MAC and model fails for macOS.**
+  - The app listed "StudioRunner AVB" twice, one of them disconnected.
+  - devd's state held two keys for the one MAC: `00:23:a4:0d:54:94/…0025` → `avb:…0134` and `/…0026` → `avb:…0135`. During this boot the Mac came up twice, as entity `…0134` (model `…0025`) and then `…0135` (model `…0026`).
+  - **macOS counts up its entity model id with its entity id**, so only the MAC stays the same.
+  - **Fix (the user's choice: the MAC alone):**
+    - `avb_key` is the device's MAC, lower case.
+    - devd's state keeps `{"<mac>": "<id>"}`; old `<mac>/<model>` keys are dropped on load, so a card with d2b's state makes the Mac new once.
+    - The two-at-once rule now holds for one MAC: the original keeps the id.
+    - **Why the MAC is safe:** AVB is wired-only. The random private addresses of phones and computers are Wi-Fi's; wired adapters keep their own MAC, and AVB itself names stations and streams by MAC (the Mac's stream id `0023a40d5494:0001` is its MAC).
+    - **Limits:** another adapter on the same Mac is another device. A Linux host can be set to randomize a wired MAC (NetworkManager's cloned MAC), though not by default.
+    - Three more tests: the bench's case (new entity id *and* model id), another MAC, old keys dropped. Three mutants added to `d2_devd.json`, all caught by hand. All 775 tools tests pass on Linux.
+    - The OSC Standard and the controller spec are updated.
+    - In the next image.
+
+### 14.13 The third image (d2c) and the rest of the bench
+
+**The image:** `build/sd/d2c-avb-20261222.wic.xz`, 109,465,860 bytes, MD5 `6ae33a082369830ce0b1f3d89f48858d`, the same on both ends, `xz -t` OK. 15,143 tasks, all succeeded.
+
+**Checked inside, against d2b:** the boot partitions' files, the kernel and `/etc` are the same; the root file system is clean. Only `devd.py` differs, and it matches the repo; its `avb_key` gives the lower-case MAC. The image's own server, in simulation, lists `sim:mac` connected with no reason; no errors.
+
+**The bench** (the user; §14.12's steps, from the alias on):
+- Flash it onto the board's card, push it in firmly, full power-off, boot, `ssh-keygen -R 10.0.0.2`.
+- The card starts blank, so §14.12's duplicate is gone with it.
+- Then §14.12 steps 2–7: the streams, the alias and routing, disconnect and the "own controller" mark, the re-tick on the Mac, a Mac restart, a board reboot.
+
+**Bench results (2026-12-22):**
+- **Step 2:** passed. One Mac device (`…0137`), `mac` and `model_id` reported, both streams `connected` `board` with `reason` `null`, `clock` `board`. Its model id is `…0028` this time (`…0025`, `…0026` before), which confirms that only the MAC stays the same.
+- **Audio after a disconnect:** the user tested the audio after a disconnect, and everything came back.
+- **Mac restart:** passed. The Mac came back under a new entity id as the same device, with its alias and routing, and played.
+- **Board reboot:** the alias and the routing came back. The Mac needed one untick and re-tick in its Network Device Browser before it played.
+  - This is §14.8's known risk, not a D2 fault: a reboot stops the board's talker, and macOS doesn't recover on its own. It did the same before D2.
+  - The board can't do the re-tick for it: macOS lets only its own controller connect its talker (ACMP 16, §14.11).
+  - After the re-tick, nothing had to be redone in the app, which is what the MAC-only fix is for.
+- **The D2 bench is complete.** Not shown on the bench, covered by tests: the "own controller" reason after a refused connect. The user chose to skip it, as it means breaking the Mac's input on purpose.

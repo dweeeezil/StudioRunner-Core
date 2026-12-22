@@ -125,6 +125,14 @@ def datagram_sender(path):
     return send
 
 
+def avb_key(dev):
+    """What a controller device is recognised by: its MAC, or None without
+    one. Not its entity id nor its entity model id: macOS counts both up
+    each time the board is enabled on the Mac (bench 2026-12-22)."""
+    mac = dev.get("mac")
+    return mac.lower() if isinstance(mac, str) and mac else None
+
+
 def stream_token(token):
     """'<id>@input:<k>' -> (id, 'input', k); anything else -> None."""
     ident, at, rest = token.rpartition("@")
@@ -164,6 +172,9 @@ class Devd:
         self.fs = fs
         self.pool = devd_pool.Pool(segments, state.get("blocks"))
         self.names = {k: {int(i): v for i, v in n.items()} for k, n in state.get("names", {}).items()}
+        self.avb_known = {k: v for k, v in state.get("avb", {}).items() if "/" not in k}  # MAC -> its id
+        self.avb_cid = {}        # that id -> the controller's id for it now (its entity id may change)
+        self.avb_seen = {}       # every controller id seen -> the id it is known by
         self.run_dir = run_dir
         self.strings_for = strings_for
         self.unit = unit
@@ -225,12 +236,37 @@ class Devd:
     # ----- AVB streams -----
 
     def _avb_devices(self):
-        return {d["id"]: d for d in (self.avb or {}).get("devices", [])
-                if isinstance(d, dict) and isinstance(d.get("id"), str)}
+        """The controller's devices by the id each is known by. A device is
+        known by its MAC (avb_key): macOS gives itself a new entity id and
+        model id each time the board is enabled on the Mac, and a device that
+        comes back must keep its endpoints and routing."""
+        raw = [d for d in (self.avb or {}).get("devices", [])
+               if isinstance(d, dict) and isinstance(d.get("id"), str)]
+        raw.sort(key=lambda d: self.avb_known.get(avb_key(d)) != d["id"])   # the original first
+        devs, self.avb_cid = {}, {}
+        for d in raw:
+            key = avb_key(d)
+            ident = self.avb_known.get(key, d["id"]) if key else d["id"]
+            if ident in devs:
+                ident = d["id"]                  # two at once with one MAC and model: the other is new
+            elif key and key not in self.avb_known:
+                self.avb_known[key] = ident
+                self.save(self.state())
+            devs[ident] = {**d, "id": ident}
+            self.avb_cid[ident] = d["id"]
+            self.avb_seen[d["id"]] = ident
+        return devs
+
+    def _cid(self, ident):
+        """The controller's id for a device devd knows as ident."""
+        return self.avb_cid.get(ident, ident)
 
     def _sink(self):
         s = ((self.avb or {}).get("board") or {}).get("sink")
-        return (s["id"], int(s["stream"])) if isinstance(s, dict) and "id" in s else None
+        if not (isinstance(s, dict) and "id" in s):
+            return None
+        self._avb_devices()                      # avb_seen as of this report
+        return self.avb_seen.get(s["id"], s["id"]), int(s["stream"])   # also a departed entity's
 
     @staticmethod
     def _stream(dev, side, k):
@@ -241,9 +277,11 @@ class Devd:
                 return s
         return None
 
-    def _sink_in_use(self):
+    def _sink_in_use(self, ident=None):
+        """The sink is held by a talker with routed channels, other than
+        ident (a device coming back is still bound to its old entity)."""
         sink = self._sink()
-        return sink is not None and (sink[0], "input", sink[1]) in self.routed
+        return sink is not None and sink[0] != ident and (sink[0], "input", sink[1]) in self.routed
 
     def _avb_connects(self):
         devs, now = self._avb_devices(), self.clock()
@@ -255,7 +293,7 @@ class Devd:
             if s is None or s.get("reason") or s.get("connected") == "board" or key in self.held:
                 continue
             if side == "input":
-                if sink_given or self._sink_in_use():
+                if sink_given or self._sink_in_use(ident):
                     continue                         # DQ2: the sink's talker is in use
                 sink_given = True
             elif s.get("connected") is not None:
@@ -264,7 +302,7 @@ class Devd:
                 continue
             self.asked[key] = now
             log(f"connecting {ident} {side} stream {k} (routed)")
-            self.avb_send(f"connect {ident} {AVB_SIDE[side]} {k}")
+            self.avb_send(f"connect {self._cid(ident)} {AVB_SIDE[side]} {k}")
 
     @staticmethod
     def _ports(a):
@@ -384,7 +422,8 @@ class Devd:
 
     def state(self):
         return {"version": 1, "blocks": self.pool.state(),
-                "names": {k: {str(i): v for i, v in n.items()} for k, n in self.names.items()}}
+                "names": {k: {str(i): v for i, v in n.items()} for k, n in self.names.items()},
+                "avb": dict(self.avb_known)}
 
     def _write(self):
         report = {"version": 1, "devices": self.devices()}
@@ -408,6 +447,8 @@ class Devd:
                 return f"forget {ident}: connected"
             self.pool.forget(ident)
             self.names.pop(ident, None)
+            self.avb_known = {k: v for k, v in self.avb_known.items() if v != ident}   # back: new
+            self.avb_seen = {k: v for k, v in self.avb_seen.items() if v != ident}
             self.save(self.state())
             return f"forgot {ident}"
         if words[0] == "in-use":
@@ -438,7 +479,7 @@ class Devd:
         if words[0] == "connect":
             if s.get("reason"):
                 return f"{what}: {s['reason']}"
-            if side == "input" and not take and self._sink_in_use() and s.get("connected") != "board":
+            if side == "input" and not take and self._sink_in_use(ident) and s.get("connected") != "board":
                 return f"{what}: the board's sink is in use"
         elif s.get("connected") != "board":
             return f"{what}: not connected"
@@ -446,7 +487,7 @@ class Devd:
             self.held.discard((ident, side, k))
         else:
             self.held.add((ident, side, k))          # routed or not: stays disconnected
-        self.avb_send(f"{words[0]} {ident} {AVB_SIDE[side]} {k}" + (" take" if take else ""))
+        self.avb_send(f"{words[0]} {self._cid(ident)} {AVB_SIDE[side]} {k}" + (" take" if take else ""))
         return f"{what}: asked"
 
 

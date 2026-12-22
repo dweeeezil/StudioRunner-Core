@@ -50,7 +50,7 @@ import struct
 
 import avdecc_model as M
 from avdecc_pdu import (
-    ACMP, ACMP_NAME, ACMP_SUCCESS, ADP_ACMP_MAC, ADP_ENTITY_AVAILABLE, ADP_ENTITY_DEPARTING,
+    ACMP, ACMP_CONTROLLER_NOT_AUTHORIZED, ACMP_NAME, ACMP_SUCCESS, ADP_ACMP_MAC, ADP_ENTITY_AVAILABLE, ADP_ENTITY_DEPARTING,
     ADP_ENTITY_DISCOVER, AECP_AEM_COMMAND, AECP_AEM_RESPONSE, AEM_SUCCESS, CMD,
     SUBTYPE_ACMP, SUBTYPE_ADP, SUBTYPE_AECP, pack_acmp, pack_adp, pack_aem,
     unpack_acmp, unpack_adp, unpack_aecp,
@@ -58,6 +58,7 @@ from avdecc_pdu import (
 
 AEM_TIMEOUT_S = 0.25            # 1722.1 sec. 9.2.1.2.5
 AEM_IN_PROGRESS = 9
+OWN_CONTROLLER = "own controller"   # a stream's reason: it takes connections from its own controller only
 TRIES = 2
 ACMP_TIMEOUT_S = {"CONNECT_RX_COMMAND": 4.5, "DISCONNECT_RX_COMMAND": 0.5,
                   "GET_RX_STATE_COMMAND": 0.2}            # 1722.1 Table 8.1
@@ -98,6 +99,7 @@ class Device:
         self.config = 0
         self.clock_current = {}              # clock domain index -> clock source index
         self.next_rx = None
+        self.refused = set()                 # (direction, index): ACMP 16 to our connect
 
     def streams(self, direction):
         t = M.STREAM_OUTPUT if direction == OUT else M.STREAM_INPUT
@@ -202,6 +204,8 @@ class Controller:
             if t == M.CLOCK_DOMAIN and d.clock_current.get(i) != src:
                 d.clock_current[i] = src
                 self._changed()
+        elif ct in (CMD["SET_STREAM_FORMAT"], CMD["GET_STREAM_FORMAT"]):
+            self._got_format(d, p)          # another controller changed it (macOS: the board's talker)
         elif ct == CMD["SET_NAME"] and d.state == "ready":
             d.reset()                       # names live in many places: read it again
             self._read(d)
@@ -349,9 +353,30 @@ class Controller:
             if t == M.CLOCK_DOMAIN and b:
                 self._aem(d, "GET_CLOCK_SOURCE", struct.pack(">HHHH", t, i, 0, 0),
                           lambda st, p, d=d, i=i: self._got_clock(d, i, st, p))
-        self._aem(d, "REGISTER_UNSOLICITED_NOTIFICATION", b"", lambda st, p: None)
+        self._aem(d, "REGISTER_UNSOLICITED_NOTIFICATION", b"",
+                  lambda st, p, d=d: self._formats_again(d))
         d.next_rx = 0.0                     # at the next tick
         self._changed()
+
+    def _formats_again(self, d):
+        """After registering: each stream's format now, in case another
+        controller changed one after its descriptor was read; from here on
+        the notifications tell."""
+        for t, direction in ((M.STREAM_OUTPUT, OUT), (M.STREAM_INPUT, IN)):
+            for i in d.streams(direction):
+                self._aem(d, "GET_STREAM_FORMAT", struct.pack(">HHQ", t, i, 0),
+                          lambda st, p, d=d: st == AEM_SUCCESS and self._got_format(d, p))
+
+    def _got_format(self, d, p):
+        if len(p) < 12:
+            return
+        t, i, fmt = struct.unpack_from(">HHQ", p, 0)
+        b = d.desc.get((t, i))
+        if t not in (M.STREAM_INPUT, M.STREAM_OUTPUT) or not b or len(b) < 82:
+            return
+        if struct.unpack_from(">Q", b, 74)[0] != fmt:
+            d.desc[(t, i)] = b[:74] + struct.pack(">Q", fmt) + b[82:]
+            self._changed()
 
     def _got_clock(self, d, index, status, p):
         if status == AEM_SUCCESS and len(p) >= 6:
@@ -470,10 +495,17 @@ class Controller:
         b = self.board()
         if b is None:
             return "the board's own entity isn't read yet"
+        if (direction, index) in d.refused and not self._connected(d, direction, index):
+            return OWN_CONTROLLER
         s = self.stream(d, direction, index)
         if direction == OUT:
             return None if s["format"] in self.stream(b, IN, 0)["formats"] else "format"
         return None if self.stream(b, OUT, 0)["format"] in s["formats"] else "format"
+
+    def _connected(self, d, direction, index):
+        if direction == OUT:
+            return self.rx.get((self.own, 0)) == (d.eid, index)
+        return self.rx.get((d.eid, index), (None,))[0] == self.own
 
     def clock(self, d):
         """'board' if a clock domain of d takes its clock from a stream input
@@ -518,6 +550,7 @@ class Controller:
             if not d.present or d.hidden:
                 continue
             e = {"id": device_id(d.eid), "entity_id": f"{d.eid:016x}", "name": self.name(d),
+                 "mac": d.mac.hex(":"), "model_id": f"{d.model_id:016x}",
                  "state": d.state, "streams": [], "clock": "unknown"}
             if d.state == "ready":
                 for direction in (OUT, IN):
@@ -629,6 +662,9 @@ class Controller:
                     self._after_connect(d, direction, index, self.now)
 
         def acmp_done(st, a):
+            if kind == "connect" and st == ACMP_CONTROLLER_NOT_AUTHORIZED:
+                d.refused.add((direction, index))      # until it restarts: no retries
+                self._changed()
             next_step(None if st == ACMP_SUCCESS else self._status(st))
 
         if kind in ("disconnect", "connect"):

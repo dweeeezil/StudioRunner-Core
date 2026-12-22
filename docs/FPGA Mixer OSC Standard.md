@@ -332,7 +332,7 @@ Optional: a mixer that lists `"devices"` in `capabilities`. The config's top-lev
 
 | Key | |
 |---|---|
-| `id` | the device's identity, stable across power cycles and replugging (opaque to controllers; the commands below take it) |
+| `id` | the device's identity, stable across power cycles and replugging (opaque to controllers; the commands below take it). An `avb` device keeps its id when it comes back with another AVDECC entity id, as macOS does each time the mixer is enabled on a Mac: it is recognised by its (wired) MAC address. Another network adapter is another device |
 | `kind` | `usbHost` (a USB audio device plugged into the mixer), `usbDevice` (a computer the mixer is a USB sound card for), `avb` (a device on the network, found by the mixer's own AVDECC controller) |
 | `name`, `alias` | the device's own name, and the user's (`""` = none). Show the alias if there is one, else the name |
 | `state` | `connected`; `available` (`avb` only: on the network, none of its streams connected to the mixer; its endpoints are inactive, and routing one connects it, see below); or `missing`: seen before, not there now. A missing device's endpoints stay pickable and silent |
@@ -341,7 +341,7 @@ Optional: a mixer that lists `"devices"` in `capabilities`. The config's top-lev
 | `room` | while present: `ok`, `short` (the mixer had ports for only some of its channels: the rest are inactive) or `none` (for none of them: often another device of the same kind has them) |
 | `rate` | the device's own sample rate in Hz, when it isn't the mixer's |
 | `inputs`, `outputs` | its endpoints: `endpoint` (the number the patch uses), `label` (to show: the user's, else the device's), `ownLabel` (the device's), `active` (it has a port now; false while the device is missing, or without room, or for `avb` while its stream isn't connected) |
-| `streams` | `avb`, while present: its streams. `direction` (`input`: it sends to the mixer, its channels are `inputs`; `output`: the mixer sends to it), `index` (per direction, from 0), `name` (the device's), `connected` (`"board"`: to the mixer, `"other"`: to another device, `null`: not connected) and `reason` (`null`, or why it can't be connected to the mixer, e.g. `"format"`) |
+| `streams` | `avb`, while present: its streams. `direction` (`input`: it sends to the mixer, its channels are `inputs`; `output`: the mixer sends to it), `index` (per direction, from 0), `name` (the device's), `connected` (`"board"`: to the mixer, `"other"`: to another device, `null`: not connected) and `reason` (`null`, or why it can't be connected to the mixer: `"format"`, a format the mixer doesn't take; `"own controller"`, it refused the mixer's connect and takes connections only from its own controller, as macOS does for a Mac, until it restarts; it isn't shown while the stream is connected) |
 | `sharesOutputsWith` | `avb`, while the mixer feeds it and others: the ids of the devices that hear the same outputs (*I/O patch*, one output, several endpoints) |
 
 The commands, controller → mixer over TCP; each is echoed to **every** controller as sent (the text as stored), then `config/changed`, and refused with an *Error reply* (path `device/alias` etc.) when it can't happen:

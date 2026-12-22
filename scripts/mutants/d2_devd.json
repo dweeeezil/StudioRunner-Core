@@ -124,5 +124,71 @@
   "file": "tools/devd.py",
   "old": "            self.held &= streams ",
   "new": "            pass "
+ },
+ {
+  "name": "a returning AVB device never recognised",
+  "file": "tools/devd.py",
+  "old": "ident = self.avb_known.get(key, d[\"id\"]) if key else d[\"id\"]",
+  "new": "ident = d[\"id\"]"
+ },
+ {
+  "name": "commands sent in devd's ids",
+  "file": "tools/devd.py",
+  "old": "        return self.avb_cid.get(ident, ident)",
+  "new": "        return ident"
+ },
+ {
+  "name": "a returning device's stale binding counts as in use",
+  "file": "tools/devd.py",
+  "old": "sink[0] != ident and (sink[0], \"input\", sink[1])",
+  "new": "(sink[0], \"input\", sink[1])"
+ },
+ {
+  "name": "forget keeps the MAC/model",
+  "file": "tools/devd.py",
+  "old": "            self.avb_known = {k: v for k, v in self.avb_known.items() if v != ident}   # back: new",
+  "new": "            pass"
+ },
+ {
+  "name": "two entities on one MAC/model merged",
+  "file": "tools/devd.py",
+  "old": "            if ident in devs:",
+  "new": "            if False:"
+ },
+ {
+  "name": "the original entity not first",
+  "file": "tools/devd.py",
+  "old": "        raw.sort(key=lambda d: self.avb_known.get(avb_key(d)) != d[\"id\"])   # the original first",
+  "new": "        raw.reverse()"
+ },
+ {
+  "name": "known AVB devices not saved",
+  "file": "tools/devd.py",
+  "old": "                \"avb\": dict(self.avb_known)}",
+  "new": "                }"
+ },
+ {
+  "name": "the sink's departed entity not mapped",
+  "file": "tools/devd.py",
+  "old": "return self.avb_seen.get(s[\"id\"], s[\"id\"]), int(s[\"stream\"])",
+  "new": "return s[\"id\"], int(s[\"stream\"])"
+ },
+ {
+  "name": "recognised by MAC and model again",
+  "file": "tools/devd.py",
+  "old": "    return mac.lower() if isinstance(mac, str) and mac else None",
+  "new": "    return f\"{mac.lower()}/{dev.get('model_id')}\" if isinstance(mac, str) and mac else None"
+ },
+ {
+  "name": "the MAC's case matters",
+  "file": "tools/devd.py",
+  "old": "    return mac.lower() if isinstance(mac, str) and mac else None",
+  "new": "    return mac if isinstance(mac, str) and mac else None"
+ },
+ {
+  "name": "old MAC/model keys kept",
+  "file": "tools/devd.py",
+  "old": ".items() if \"/\" not in k}  # MAC -> its id",
+  "new": ".items()}  # MAC -> its id"
  }
 ]

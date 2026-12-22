@@ -319,7 +319,7 @@ purpose = "The AVB engine in place of the bridge, packets spaced by the network 
 [[image]]
 name = "d1-devices-20261221"
 date = 2026-12-21
-state = "on-board"
+state = "fallback"
 md5 = "a2c27ff537529044a3bf847ee3edba55"
 doc = "docs/discovery_proposal_2026-12-15.md"
 purpose = "D1: device discovery in software (devd, the generic USB host bridge, routing by device, channel colours), on e3's boot files"
@@ -327,7 +327,23 @@ purpose = "D1: device discovery in software (devd, the generic USB host bridge, 
 [[image]]
 name = "d2-avb-20261222"
 date = 2026-12-22
-state = "not-flashed"
+state = "superseded"
 md5 = "ecfa2f31c1c5d9039e7a43b9175d67ad"
 doc = "docs/discovery_proposal_2026-12-15.md"
 purpose = "D2: the board as AVDECC controller (AVB devices by name, automatic connects, device/connect), on d1's boot files and kernel"
+
+[[image]]
+name = "d2b-avb-20261222"
+date = 2026-12-22
+state = "superseded"
+md5 = "e5b177e62876d2bae2aa7a30f9d54e4f"
+doc = "docs/discovery_proposal_2026-12-15.md"
+purpose = "D2 with the bench fixes: format notifications, the 'own controller' reason (ACMP 16), AVB devices recognised by MAC and model; on d2's boot files and kernel"
+
+[[image]]
+name = "d2c-avb-20261222"
+date = 2026-12-22
+state = "on-board"
+md5 = "6ae33a082369830ce0b1f3d89f48858d"
+doc = "docs/discovery_proposal_2026-12-15.md"
+purpose = "d2b with AVB devices recognised by the MAC alone (macOS changes its entity model id too); only devd.py differs"

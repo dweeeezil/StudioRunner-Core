@@ -160,5 +160,53 @@
   "file": "tools/avdecc_controller.py",
   "old": "        theirs = \"mismatch\" if sink is not None and sink[0] == d.eid else \"own\"",
   "new": "        theirs = \"own\""
+ },
+ {
+  "name": "the entity doesn't notify a format change",
+  "file": "tools/avdecc_entity.py",
+  "old": "            self.notify(CMD[\"SET_STREAM_FORMAT\"]",
+  "new": "            0 and self.notify(CMD[\"SET_STREAM_FORMAT\"]"
+ },
+ {
+  "name": "the controller that set the format is notified too",
+  "file": "tools/avdecc_entity.py",
+  "old": "            if ctrl == skip:",
+  "new": "            if 0:"
+ },
+ {
+  "name": "format notifications ignored",
+  "file": "tools/avdecc_controller.py",
+  "old": "            self._got_format(d, p)          # another",
+  "new": "            pass  # another"
+ },
+ {
+  "name": "formats not asked again after registering",
+  "file": "tools/avdecc_controller.py",
+  "old": "lambda st, p, d=d: self._formats_again(d))",
+  "new": "lambda st, p, d=d: None)"
+ },
+ {
+  "name": "ACMP 16 never marked",
+  "file": "tools/avdecc_controller.py",
+  "old": "                d.refused.add((direction, index))",
+  "new": "                pass"
+ },
+ {
+  "name": "any refusal marked",
+  "file": "tools/avdecc_controller.py",
+  "old": "kind == \"connect\" and st == ACMP_CONTROLLER_NOT_AUTHORIZED:",
+  "new": "kind == \"connect\" and st != ACMP_SUCCESS:"
+ },
+ {
+  "name": "mark shown while connected",
+  "file": "tools/avdecc_controller.py",
+  "old": " and not self._connected(d, direction, index):",
+  "new": ":"
+ },
+ {
+  "name": "mark kept across a restart",
+  "file": "tools/avdecc_controller.py",
+  "old": "        self.refused = set()                 # (direction, index): ACMP 16 to our connect",
+  "new": "        self.refused = getattr(self, 'refused', set())"
  }
 ]

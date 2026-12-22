@@ -203,9 +203,12 @@ class Entity:
             return AEM_ENTITY_LOCKED
         return None
 
-    def notify(self, command_type, payload):
-        """Unsolicited response to every registered controller."""
+    def notify(self, command_type, payload, skip=None):
+        """Unsolicited response to every registered controller (but `skip`,
+        the one that made the change: it has its response)."""
         for ctrl, mac in self.unsolicited.items():
+            if ctrl == skip:
+                continue
             self.seq = (self.seq + 1) & 0xFFFF
             self.send(mac, pack_aem(AECP_AEM_RESPONSE, AEM_SUCCESS, self.m.entity_id,
                                     ctrl, self.seq, command_type, payload, unsolicited=True))
@@ -280,6 +283,8 @@ class Entity:
         if fmt != self.m.current_format[dtype]:
             self.m.current_format[dtype] = fmt
             self.on_format(dtype, M.decode_aaf_format(fmt)[0])
+            self.notify(CMD["SET_STREAM_FORMAT"], struct.pack(">HHQ", dtype, dindex, fmt),
+                        skip=d["controller"])
         return AEM_SUCCESS, struct.pack(">HHQ", dtype, dindex, fmt)
 
     def stream_info(self, dtype):

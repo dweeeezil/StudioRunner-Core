@@ -88,8 +88,8 @@ def model(eid, name, formats=(S24, S32), current=S32, cls=M.Model):
 class Remote:
     """Our own entity code, as somebody else on the network."""
 
-    def __init__(self, net, eid, name, entity_cls=Entity, **kw):
-        mac = struct.pack(">Q", eid)[2:]
+    def __init__(self, net, eid, name, entity_cls=Entity, mac=None, **kw):
+        mac = mac or struct.pack(">Q", eid)[2:]
         self.m = model(eid, name, **kw)
         self.bound = []
         self.e = entity_cls(self.m, tx_stream_id=int.from_bytes(mac, "big") << 16, tx_dest_mac=b"\x91\xe0\xf0\x00" + mac[-2:],
@@ -126,6 +126,17 @@ class FixtureModel(M.Model):
         if b is not None and dtype in (M.STREAM_INPUT, M.STREAM_OUTPUT):
             b = b[:74] + struct.pack(">Q", self.current_format[dtype]) + b[82:]
         return b
+
+
+class OwnControllerEntity(Entity):
+    """macOS's talker (bench 2026-12-22): it takes a connection from its own
+    controller (OtherController here) only, ACMP 16 to anyone else's."""
+
+    def _acmp(self, a, now):
+        if P.ACMP_NAME.get(a["message_type"]) == "CONNECT_TX_COMMAND" and \
+                a["talker"] == self.m.entity_id and a["controller"] != OtherController.ID:
+            return self._reply_acmp(a, "CONNECT_TX_RESPONSE", P.ACMP_CONTROLLER_NOT_AUTHORIZED)
+        return super()._acmp(a, now)
 
 
 class ClockEntity(Entity):
@@ -173,6 +184,13 @@ class OtherController:
         self.send(P.ADP_ACMP_MAC, P.pack_acmp(P.ACMP[name], controller=self.ID, talker=talker,
                                               talker_uid=tuid, listener=listener,
                                               listener_uid=luid, sequence_id=self.seq))
+
+    def set_format(self, target, target_mac, dtype, index, fmt):
+        """SET_STREAM_FORMAT, as macOS sends the board's talker before listening."""
+        self.seq += 1
+        self.send(target_mac, P.pack_aem(P.AECP_AEM_COMMAND, 0, target, self.ID, self.seq,
+                                         P.CMD["SET_STREAM_FORMAT"],
+                                         struct.pack(">HHQ", dtype, index, fmt)))
 
 
 class Bench:
@@ -372,6 +390,112 @@ class Finding(unittest.TestCase):
                 P.unpack_acmp(p)["message_type"] % 2 == 0}         # commands, not answers
         self.assertLessEqual(aem, READS)
         self.assertEqual(acmp, {P.ACMP["GET_RX_STATE_COMMAND"]})
+
+
+class FormatChanges(unittest.TestCase):
+    """The board starts its talker at the config's first format (24-bit);
+    macOS sets it to 32-bit, the only one the Mac's listener takes (bench
+    2026-12-22: the Mac's listener was shown "format" while it listened)."""
+
+    def setUp(self):
+        self.b = Bench()
+        self.b.board_model.current_format[M.STREAM_OUTPUT] = S24
+
+    def board_talker(self):
+        return self.b.ctl.stream(self.b.ctl.board(), C.OUT, 0)["format"]
+
+    def test_another_controller_sets_the_boards_talker(self):
+        self.b.mac_fixture()
+        self.b.net.run(40.0)
+        mac = self.b.report()["devices"][0]
+        self.assertEqual([s["reason"] for s in mac["streams"]], [None, "format"])
+        OtherController(self.b.net).set_format(BOARD, BOARD_MAC, M.STREAM_OUTPUT, 0, S32)
+        self.b.net.run(1.0)
+        self.assertEqual(self.board_talker(), S32)
+        mac = self.b.report()["devices"][0]
+        self.assertEqual([s["reason"] for s in mac["streams"]], [None, None])
+
+    def test_a_change_while_it_was_being_read(self):
+        """Changed after its descriptor was read, before the controller
+        registered for notifications: asked again after registering."""
+        r = self.b.remote(A, "Interface", current=S24)
+        read = r.e._aem_read_descriptor
+
+        def then_changed(d, src, now):
+            res = read(d, src, now)
+            if struct.unpack_from(">HHHH", d["payload"], 0)[2] == M.STREAM_OUTPUT:
+                r.e.m.current_format[M.STREAM_OUTPUT] = S32       # no notification: not registered
+            return res
+        r.e._aem_read_descriptor = then_changed
+        self.b.net.run(2.0)
+        ctl = self.b.ctl
+        self.assertEqual(ctl.devices[A].state, "ready")
+        self.assertEqual(ctl.stream(ctl.devices[A], C.OUT, 0)["format"], S32)
+
+    def test_the_one_that_set_it_isnt_told(self):
+        other = OtherController(self.b.net)
+        self.b.net.run(1.0)
+        other.send(BOARD_MAC, P.pack_aem(P.AECP_AEM_COMMAND, 0, BOARD, other.ID, 1,
+                                         P.CMD["REGISTER_UNSOLICITED_NOTIFICATION"], b""))
+        self.b.net.run(0.1)
+        start = len(self.b.net.log)
+        other.set_format(BOARD, BOARD_MAC, M.STREAM_OUTPUT, 0, S32)
+        self.b.net.run(1.0)
+        to_other = [P.unpack_aecp(pdu) for src, dst, pdu in self.b.net.log[start:]
+                    if dst == other.MAC and pdu[0] == P.SUBTYPE_AECP]
+        self.assertEqual([a.get("unsolicited", False) for a in to_other], [False])
+        self.assertEqual(self.board_talker(), S32)                  # the board's controller was told
+
+
+class OwnControllerOnly(unittest.TestCase):
+    """A talker that refuses the board's controller (ACMP 16): marked, not
+    asked again, until it restarts."""
+
+    def setUp(self):
+        self.b = Bench()
+        self.r = self.b.remote(A, "Mac", entity_cls=OwnControllerEntity)
+        self.b.net.run(1.0)
+
+    def reason(self):
+        return self.b.device(ident(A))["streams"][0]["reason"]
+
+    def connects_sent(self):
+        return sum(1 for s, d, p in self.b.net.log if s == BOARD_MAC and p[0] == P.SUBTYPE_ACMP and
+                   P.unpack_acmp(p)["message_type"] == P.ACMP["CONNECT_TX_COMMAND"])
+
+    def test_refused_then_marked(self):
+        self.assertIsNone(self.reason())
+        self.assertEqual(self.b.connect(ident(A), C.OUT, 0), "ACMP status 16")
+        self.assertEqual(self.reason(), C.OWN_CONTROLLER)
+        sent = self.connects_sent()
+        self.assertEqual(self.b.connect(ident(A), C.OUT, 0, take=True), C.OWN_CONTROLLER)
+        self.assertEqual(self.connects_sent(), sent)                  # not asked again
+
+    def test_its_own_controller_connects_it(self):
+        self.b.connect(ident(A), C.OUT, 0)
+        other = OtherController(self.b.net)
+        other.connect(A, BOARD)
+        self.b.net.run(1.0)
+        self.assertEqual(self.b.report()["board"]["sink"]["id"], ident(A))
+        self.assertIsNone(self.reason())                              # connected: nothing to show
+        other.connect(A, BOARD, name="DISCONNECT_RX_COMMAND")
+        self.b.net.run(1.0)
+        self.assertEqual(self.reason(), C.OWN_CONTROLLER)
+
+    def test_a_restart_clears_it(self):
+        self.b.connect(ident(A), C.OUT, 0)
+        self.r.m.available_index = 0
+        self.r.e._adp(P.ADP_ENTITY_AVAILABLE)
+        self.b.net.run(2.0)
+        self.assertIsNone(self.reason())
+
+    def test_other_refusals_arent_marked(self):
+        self.r.e._acmp = lambda a, now, e=self.r.e: (
+            e._reply_acmp(a, "CONNECT_TX_RESPONSE", 5)                # TALKER_NO_BANDWIDTH
+            if P.ACMP_NAME.get(a["message_type"]) == "CONNECT_TX_COMMAND" and a["talker"] == A
+            else Entity._acmp(e, a, now))
+        self.assertEqual(self.b.connect(ident(A), C.OUT, 0), "ACMP status 5")
+        self.assertIsNone(self.reason())
 
 
 class Labels(unittest.TestCase):
