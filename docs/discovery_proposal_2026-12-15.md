@@ -634,4 +634,334 @@ More than one USB interface with ports, and more than 4 channels from one (D3's 
   - Mutants (`scripts/mutants/d1_server.json`, the device table and the server's device code): the full run caught 33 of 37. The four survivors were gaps in the tests (a device devd reports missing, forget clearing the timecode source, forget telling devd, the timecode options following the devices); the tests added for them catch all four.
 - **Packages:** `fpgamixer-osc` installs `mixer_devices.py`, and its unit starts after `fpgamixer-devd`; both packages built on the VM.
 
-**Next:** an image with D1, and the bench (§13.7).
+### 13.11 The image and its bench
+
+**The image:** `build/sd/d1-devices-20261221.wic.xz`, 109,470,976 bytes, MD5 `a2c27ff537529044a3bf847ee3edba55`, the same on both ends, `xz -t` OK. 15,143 tasks, all succeeded. Its `VERSION` reads `b576a0e-dirty`: built from that commit plus the D1 work, which was committed as `d69a86a` while the image built (the same files).
+
+**What is in it:** `e3`'s boot files and kernel, unchanged (so `tc1`'s FPGA design and the AVB engine), plus D1: devd, the generic USB host bridge, and this branch's server. It is the first image with this branch's server: the server now runs without the dynamics pool (`POOLS[:router.pools]`), so the `e3` workaround (the released server) is gone.
+
+**Checked inside the `.wic`:** both boot partitions hold the same files as `e3`'s (`BOOT.BIN`, `boot.scr`), and `/boot`'s kernel is the same. The 9 server and devd files match the repo byte for byte. `fpgamixer-devd` and `fpgamixer-osc` start at boot, the osc unit after devd; the bridge is the template `fpgamixer-usbhost-bridge@.service`, which devd starts per device. The image's own server, started from its files on the VM in simulation, answers with the `devices` capability, the three simulated devices and the `color` module.
+
+**The bench** (the user; about 15 minutes). Use a **second SD card** and keep the current card untouched: going back is swapping the card. The new card starts blank, and the patch begins empty in any case (§5): store the mix from the app first if you want it. Flashing and rebooting pause the Mac's AVB audio; nothing else here does.
+
+The board's endpoints, for the console: Computer (USB) inputs 1–8, outputs 9–16; Network (AVB) inputs 17–24, outputs 25–32; then the USB devices in the order devd lists them, each one's inputs, then its outputs. The app's source and destination pickers should already show them as a flat list of "Device · channel" until the grouped picker (the controller spec) is built. Channels in OSC paths count from 0.
+
+1. **Flash, boot, forget the old card's SSH key**, with the M2 plugged in (full power-off after flashing):
+   ```powershell
+   ssh-keygen -R 10.0.0.2
+   ```
+2. **What devd sees** (read-only):
+   ```powershell
+   ssh -t amd-edf@10.0.0.2 'cat /run/fpgamixer/devices.json; echo; sudo fpgamixer-health'
+   ```
+   Expect: Computer (USB), Network (AVB), and each interface by the name it gives itself, `connected`; the first to arrive has the ports. The health summary lists devd and one bridge per interface with ports. (Without `sudo` the health summary can't read the FPGA or the bridges' logs: "absent (PermissionError)", "no status line".)
+3. **The M2 by name:** in the app, route a computer channel to an M2 output and hear it in the M2's headphones.
+4. **Unplug the M2:** silent, the M2 shown `missing` (step 2's command), the routing kept. Plug it back: it plays again by itself.
+5. **Any other class-compliant device at hand:** it appears by name with its channels, and plays.
+6. **Both interfaces** (the 18i20 needs its class-compliant mode): the first plugged in has the 4 ports each way, the other shows its channels without ports ("no room"; for the 18i20, all but its first 4). Unplug the first: the second gets the ports and plays.
+7. **Unplug the Mac's USB:** Computer (USB) shows `missing`. Plug it back.
+8. **Names and colour across a reboot.** From the PC:
+   ```powershell
+   python tools\osc_console.py --host 10.0.0.2 --tcp-port 8000 --udp-port 8001
+   ```
+   then, with the M2's id from step 2 and one of its endpoints from the app (or `/mixer/get/system/config`):
+   ```text
+   /mixer/device/alias "<the M2's id>" Desk
+   /mixer/device/label <endpoint> Kick
+   /mixer/set/inputChannel/0/color 6
+   ```
+   Each is echoed, then `config/changed`. Reboot:
+   ```powershell
+   ssh -t amd-edf@10.0.0.2 'sudo reboot'
+   ```
+   Expect afterwards: the alias, the label, input 1 blue, and the routing, all kept.
+
+**Bench results so far (the user, 2026-12-21).** Flashed and booted. Step 2 passed: devd lists Computer (USB), Network (AVB), "Scarlett 18i20 USB" (20 in, 20 out, the class labels "Input 1"…, "Loop 1–2", "Digital 1–10") and "M2" (2 in, 2 out), all connected and supported. The 18i20 arrived first and has today's 4 ports each way (`short`), the M2 none (`none`), as PQ1 says. All services running, 0 restarts; one USB host bridge, for the 18i20's hub port. The M2's own steps wait for D3's pool, when both fit (the user's choice).
+
+---
+
+## 14. D2 plan: the board as AVDECC controller (2026-12-21, for the user's review)
+
+**State: DECIDED (the user, 2026-12-21): DQ1 and DQ2 as recommended; DQ3: possibly a last-generation Intel Mac mini, if it supports AVB.** Nothing is built. Next: step 0 (§14.6).
+
+**Already decided, not re-opened:** the board is its own controller (U3); D2 is software only, for today's one listener stream and one talker stream of 8 channels (§9); the board sets other devices to its media clock, and a talker that can't follow is shown as `mismatch` (U15); other controllers' connections are shown and not undone (§4.2); AVB devices get endpoints like USB devices (§5, D1), and `device/connect` / `device/disconnect` are the commands (§7.3). The bench's only AVB device is the Mac, now through the switch (U11).
+
+**Goal:** "Network (AVB)" goes. In its place, every AVB device on the network, by its own name and channel names. Routing a channel to or from one connects the stream by itself, as plugging in does for USB.
+
+### 14.1 What one stream each way means
+
+The board has one listener sink (8 channels, link #2's 8 ports in, 13–20) and one talker source (8 channels, ports 13–20 out). That shapes everything in D2:
+
+- **Hearing a device:** its talker stream is connected to the board's sink. Only one talker stream at a time, as only one USB interface fits in today's 4 ports.
+- **Feeding a device:** its listener stream is connected to the board's talker. A talker stream is multicast, so any number of listeners can take it at once, but **they all hear the same 8 channels**: channel 3 of every connected listener is the board's AVB output 3 (question DQ1).
+- **D5's 8 + 8 streams** lift both: a sink per talker heard and a talker per listener fed. The API is the same then; only the limits go.
+
+### 14.2 The parts
+
+```
+ end0 ── avb_entityd (one process, one socket, as today)
+           Entity      the board's own talker + listener (today's code, unchanged role)
+           Controller  NEW: avdecc_controller.py: find, read, connect, clock
+                 │ /run/fpgamixer/avb-devices.json     (what's on the network)
+                 ▲ /run/fpgamixer/avb.sock             (connect / disconnect requests)
+         fpgamixer-devd  AVB devices become devices; the board's sink and source are pool users
+                 │ devices.json (as in D1)
+         the server     endpoints, routing, device/connect|disconnect
+```
+
+- **The controller runs inside `avb_entityd`, not as its own service.** entityd ignores every frame the board itself sends (`PACKET_OUTGOING`), so a separate controller couldn't connect the board's own listener over the wire. In one process the controller hands that to the entity directly, and everything else goes over the network. It is still its own module, with no sockets or clock of its own, like `avdecc_entity.Entity` (`handle(src, pdu, now)`, `tick(now)`, `send`), so it's tested without a network.
+- **devd stays the one place that gives ports** (D1, §13.2). The AVB ports belong to the board's *streams*: the sink has 13–20 in, the source 13–20 out. A device's endpoints get the ports of the board stream they're connected to. In D3, devd gives each of the board's 8 + 8 streams a block of the 192-port pool the same way.
+- **The server** changes little: a new device state and the two commands.
+
+### 14.3 The controller
+
+- **Find (ADP):** an `ENTITY_DISCOVER` at start, then the announcements. An entity that departs, or isn't heard within its `valid_time`, is gone. The board's own entity is left out of the list. A changed `available_index` (it restarted) or a new model id means it's read again.
+- **Read (AEM, read-only):**
+  - The entity's name (its `entity_name`, the name its owner gave it; else its model name; else "AVB device" and the end of its id).
+  - Its stream outputs and inputs: names, current format, supported formats.
+  - Per channel, the names of its audio clusters through its audio maps. Where there are none: "Out 1"…, "In 1"….
+  - Its clock domain and clock sources.
+  - One command at a time per entity, with the standard timeouts and one retry. An entity that doesn't answer is listed by id with "not readable". Unsolicited notifications are registered for where the entity offers them, so a rename on the device shows; otherwise it's re-read when it restarts.
+- **Connections (ACMP):** ACMP responses go to a multicast address, so the controller sees every connection any controller makes. At start it asks each listener stream for its state (`GET_RX_STATE`), which shows what's connected to the board's talker. The board's own listener it knows from the entity.
+- **Connect / disconnect:** `CONNECT_RX` / `DISCONNECT_RX` to the listener, as Hive or macOS do. For the board's own sink, through the entity in-process.
+  - **Formats:** the board's listener takes the talker's format if it is one of ours (AAF, 48 kHz, up to 8 channels, `avb_net.AAF_FORMATS`); entityd already changes its format on request. A remote listener is set to the board's talker format if it lists it; else its streams show the reason "format" and can't be connected.
+  - **The board's talker never changes format and never pauses** in D2 (the Mac's stream stopping, §14.8).
+- **Clock (U15):** when a device's listener is connected to the board's talker, and it has a clock source "input stream" for that stream, the controller sets its clock domain to it (`SET_CLOCK_SOURCE`), after reading the current one (`GET_CLOCK_SOURCE`: no set if it's already the board). When the board hears a talker, it also connects that device's listener to the board's talker if it has a free one, so it can follow. A talker that still can't follow is `mismatch`.
+- **Report:** `/run/fpgamixer/avb-devices.json`: per entity its id, name, streams (direction, index, name, channel names, format, connectable or the reason), connections (to the board's sink or source, or to someone else), and clock (`board`, `own`, `mismatch`). It's rewritten when something changes.
+
+### 14.4 devd and the server
+
+- **devd** reads `avb-devices.json` and lists each AVB device:
+  - `kind` `avb`, id `avb:<entity id>`.
+  - `inputs` (its talker channels, which are the mixer's sources) and `outputs` (its listener channels), each with its `stream` index.
+  - Ports where the stream is connected to the board.
+  - `room`: `ok`, or `none` while the board's sink is taken by another talker.
+  - A new `state`, **`available`**: on the network, nothing connected to the board (§7.1 had it).
+  - "Network (AVB)" isn't listed any more. On a card that has it in its state it becomes `missing` and can be forgotten; a new image's card starts without it.
+- **Automatic connects** (like USB's "gets ports when free"): the server tells devd which devices are in use (D1's `in-use`), now with the streams for AVB devices. Then:
+  - When a routed channel's stream isn't connected and can be, devd asks the controller to connect it.
+  - For the board's sink, that follows DQ2.
+  - A remote listener connected to another talker is **not** taken automatically: its channels show "busy", and `device/connect` takes it (the user asked for exactly that).
+  - devd never disconnects a stream by itself, except to hand the board's sink over under DQ2.
+- **The server:**
+  - The `devices` block gains `available`, per device `streams` (`index`, `direction`, `name`, `connected`, `reason`), and `clock` as in §7.1.
+  - `device/connect "<id>" <stream>` and `device/disconnect "<id>" <stream>` go to devd and on to the controller. Echoed, `config/changed` when the state changes, refused with a reason (no such stream, format, the sink busy under DQ2, the device not available).
+  - The output rule (DQ1).
+  - Nothing else changes: endpoints are numbered and kept exactly as for USB devices, so a snapshot recalls "MacBook Pro · Out 3" whatever stream it lands on.
+- **The simulator** gets AVB devices to plug (`sim/plug`): an interface with a talker and a listener (follows the board's clock), a talker-only stage box (`mismatch`), a listener-only speaker, and a device that only takes another format. The app can be built against them, as for D1.
+
+### 14.5 Documents
+
+The OSC Standard (*Devices*: `available`, `streams`, `clock`, `device/connect|disconnect`, the shared outputs of DQ1); the controller spec (`devices_controller_spec_2026-12-21.md`: AVB devices in the picker, connect / disconnect in the Devices panel, "busy", "format", `mismatch`, the simulator's AVB scenarios); the facts database; progress here.
+
+### 14.6 The stages
+
+0. **Step 0 (the user, one command, read-only):** the Mac's entity model, every descriptor's bytes, with a new `dump` command of `avdecc_probe.py` (copied to the board). Reading changes nothing on the Mac. As with D0's USB capture, it's the test fixture for a real device. The Mac's entity id contains its network address, so it's replaced before going into the public repo.
+1. **The controller** (`avdecc_controller.py`) and entityd hosting it; the report and the socket. Tests:
+   - Unit tests from PDUs, and against the Mac's dump.
+   - On the VM: the board's entityd and one or two made-up entities (our own entity code with other models: two streams, cluster names, a clock source) over a virtual cable, as the engine's tests do. They cover discovery and departure, reading, connect and disconnect both ways, another controller's connections, formats, and the clock.
+2. **devd's AVB devices**, the board's streams as pool users, `in-use` with streams, the automatic connects. Tests as D1's.
+3. **The server**, the simulator, the documents. Tests, then mutants (`mutate_py`) for all of D2's Python.
+4. **An image** with D2, checked inside as before. Then the bench.
+
+### 14.7 The bench (the user, about 15 minutes, the Mac only)
+
+Nothing can be listened to on the board's side today (nothing on the 18i20's outputs, the M2 no room), so the board's side is checked on the app's meters and the Mac's on its own meters (Audio MIDI Setup or a DAW).
+
+1. **The Mac appears**, with its channels, as **"StudioRunner AVB"**: that is the name macOS gives its side of the pairing (§14.10). Rename it with `device/alias`. "Network (AVB)" is gone. A freshly flashed card starts with a blank state, so it never appears. On a card that kept its state, the server would show it as a disconnected device, and channels routed to it would be silent until routed to "StudioRunner AVB"'s channels (the server can't know it's the same audio); then forget it. *Then* restart the Mac, and check the device comes back as the same device, not a new one (§14.10, the id).
+2. **Mac → mixer:** route a Mac channel to an input; the board connects the Mac's talker by itself if it isn't already; the Mac plays, and the meter moves.
+3. **Mixer → Mac:** route an output channel to a Mac channel; the Mac's meter moves.
+4. **Disconnect the Mac's talker** (`device/disconnect` from the console): the routing stays and goes silent, and the Mac shows `available`. Route it again: it reconnects. macOS made this connection itself and may make it again at once; either is fine, and which one happens is recorded.
+5. **Coexisting:** the connections the board made show in the Mac's Network Device Browser; one the Mac changes there shows in the mixer, and the board doesn't undo it.
+6. **Clock:** the Mac shows `clock: board`.
+7. **Reboot the board:** the routing returns, and the board reconnects what's routed. After a reboot the Mac may stop sending (§14.8). The cure found so far: unplug the Mac's network cable briefly.
+
+Multi-device AVB (two talkers fighting for the sink, a listener connected elsewhere, several listeners sharing the talker) is tested on the VM. On the bench too, if the Mac mini supports AVB (DQ3): it does if Audio MIDI Setup has *Window → Show Network Device Browser* and the board appears in it. Then steps 2–5 are repeated with both Macs: two talkers for the one sink (DQ2's hand-over), and both Macs as listeners on the board's talker (DQ1's sharing).
+
+### 14.8 Risks
+
+- **The Mac's stream stopping:** the Mac has stopped sending after the board's talker paused and came back (`avb_engine_proposal_2026-12-21.md` §14), cured only by unplugging its cable. D2 never stops the board's talker. The bench doesn't disconnect the Mac's *listener*: when our stream comes back to it, the same thing may happen.
+- **Two controllers at once:** the Mac (Network Device Browser) and the board may both connect the board's streams. The board never undoes the Mac's connections and doesn't retry a connect the Mac reverses, so they can't fight in a loop. One exception is DQ2's hand-over of the board's own sink.
+- **entityd carries the Mac's audio today,** and D2 grows it. The controller is a separate module with its own tests, the entity's code doesn't change, and the existing two-engine tests still run.
+
+### 14.9 Questions for the user
+
+| # | Question | My recommendation |
+|---|---|---|
+| ~~DQ1~~ | With one talker stream, every connected listener hears the same 8 channels. How are AVB outputs routed? | **To the device's own channels** ("MacBook Pro · In 3"), the same as USB. Channel 3 of every connected listener is one output, so routing an output channel to "X · In 3" **moves** it from whichever output channel had "MacBook Pro · In 3" (the standard's existing rule, by port), and both hear it; the config marks the listeners that share. In D5 each listener gets its own stream and the sharing goes, with no change to the API. *The other way:* the destinations are the board's own "AVB out 1–8", and listeners are connected to the whole stream in the Devices panel. Simpler now, but the app changes again in D5. **Decided as recommended.** |
+| DQ2 | The board's one sink is taken by a talker (connected by the board or the Mac), and no channel of it is routed. The user routes a channel of another talker. | **Hand the sink over**: disconnect the first, connect the second. Nothing routed is lost, and the user just asked for it. The first shows `available`. *The other way:* "no room" until the user disconnects the first by hand, the D1 rule for USB. Strict, but routing then doesn't work by itself. **Decided as recommended.** |
+| ~~DQ3~~ | Is there any AVB device besides the Mac you could put on the switch for the bench? | If not, the Mac only: multi-device AVB is tested on the VM with made-up entities, and on the bench in D5. **The user: a last-generation Intel Mac mini, if it supports AVB; they'll set it up if so.** |
+
+### 14.10 Progress
+
+**Step 0's tool, 2026-12-21:** `avdecc_probe.py dump [ENTITY_ID ...] [-o FILE]`. For each entity that answers (or those named), it reads every descriptor its current configuration lists, and follows from them: the audio unit's ports, the stream ports' clusters and maps, the locale's strings and the clock domain's clock sources. It then asks for the stream formats and info, the clock source, the sampling rate, the AVB info and the dynamic audio maps (AEM), and for each stream's connection state (ACMP `GET_RX_STATE` / `GET_TX_STATE`). Everything goes out raw, as JSON. Only reads; an unanswered request is retried once, recorded, and the dump goes on; an `IN_PROGRESS` reply is followed to the final one. The board's own entity isn't in it: the board doesn't hear its own frames.
+
+Tests: `test_avdecc_probe` (6), against our own entity through a stand-in socket: every descriptor byte for byte, unanswered requests, `IN_PROGRESS`, a clock source only the clock domain names, nothing sent but reads, nobody there. Mutants (`scripts/mutants/d2_probe.json`): 8 of 8 caught (one only after the clock-domain test was added). The AVDECC and entity tests pass on Linux.
+
+**Step 0 run (the user, 2026-12-21).** One entity answered, the Mac (the MacBook Pro the bench always uses, on its Thunderbolt Ethernet adapter): 24 descriptors, 10 state commands and 2 stream states, every request answered. The Mac mini wasn't connected; it's for the D2 bench (DQ3), not needed for step 0. The raw dump is in `build/d2/` (not in git); the fixture is `tools/testdata/avb_mac_2026-12-21.json`, made by `scripts/fake_avb_ids.py`, which replaces the Mac's ids, its network address, its clock identity and the switch's grandmaster id, and checks none is left. The board's own address stays: it's in the repo's tests already. What the Mac reports, and what it changes in this plan:
+
+- **It's not "the Mac", it's macOS's side of its pairing with the board.** `entity_name` "StudioRunner AVB", model string "Mac14,5:ALM:StudioRunner AVB", and as its serial number the board's own network address. The device would be listed as "StudioRunner AVB". The generic answer is the user's alias (D1's `device/alias`), not a rule for Macs (U10). Bench step 1 says so.
+- **Its entity id isn't derived from the Mac's address.** If macOS makes a new one when the pairing is redone or the Mac restarts, the server sees a new device, and the routing stays with the old, missing one. Checked at bench step 1. If it changes, a returning device could be recognised by its model id and name, which is generic. That is decided only if the bench shows it's needed.
+- **Channel names:** one 8-channel cluster per stream, with no object name. Its localized name joins the channel names with "+" and is cut off at 64 bytes ("AVB out 1+AVB out 2+…+AVB "). **Rule:** a cluster with one channel gives its name to that channel. A cluster with several gives them to its channels only if its name splits on "+" into exactly that many names. Otherwise the channels are "Out 1"… and "In 1"…. For the Mac: "Out 1–8" and "In 1–8".
+- **Formats:** one each way, AAF S32_BE, 8 channels, 48 kHz, the same as the board's: no format setting for the Mac.
+- **Clock:** its only clock source is its stream input. **The Mac always follows the board's stream**, so it's `clock: board` with no `SET_CLOCK_SOURCE`. That also explains the Mac stopping when the board's stream pauses: it loses its media clock.
+- **Connections:** both of its streams are connected to the board (one connection each), made by macOS. Its ADP doesn't advertise a controller.
+- **Not used by the controller:** 2 memory objects (the entity's pictures), 3 controls, and one descriptor of type 0x0027, a 1722.1-2021 type. `GET_AUDIO_MAP` is NOT_IMPLEMENTED: the maps are static.
+
+**Stage 1, the controller, 2026-12-21 (built and tested; not on the board yet).**
+
+- **`tools/avdecc_controller.py`**, no sockets or clock, as planned (§14.3): ADP find and expiry, AEM reads (one command at a time per entity, 250 ms, one retry, `IN_PROGRESS` restarts the timer), ACMP state learned from everyone's multicast responses plus `GET_RX_STATE` after reading and every 30 s, `connect()` / `disconnect()`, the clock rules and the report.
+- **`avb_entityd.Host`** joins the entity and the controller: a frame received goes to both; a frame either sends goes to the wire and, if it is multicast or to the board's own address, to the other too (through a queue, cut at 1000 frames, so two parts can't loop forever). Frames to the board's own address don't go on the wire. A fault in the controller is logged and goes no further: it can't stop the entity and the Mac's audio. The Entity's code is unchanged.
+- **entityd** writes `/run/fpgamixer/avb-devices.json` (atomically, 0.2 s after a change, so several changes are one write) and reads `/run/fpgamixer/avb.sock` (datagrams, mode 0660): `connect <id> out|in <stream> [take]`, `disconnect <id> out|in <stream>`. No replies; the result shows in the report and the journal.
+- **Changes from the plan:**
+  - The board's own entity is **read like any other**, through the loopback, and kept out of the report. The formats its listener takes and its talker's format come from that, not from a second copy of the config.
+  - Before setting a listener's format, its stream descriptor is **read again**: another controller may have changed it since.
+  - `clock` is `board`, `own` (not fed, or doesn't follow) or `mismatch` (the board hears it and it doesn't follow the board).
+  - A cluster name that fills its whole 64-byte field is never split on "+": it may be cut off. The Mac's is exactly 64 bytes and splits into 8 by chance ("…+AVB in 7+A"), so the count check alone would have named its last channel "A".
+- **What it sends without being asked:** `ENTITY_DISCOVER`, `READ_DESCRIPTOR`, `GET_CLOCK_SOURCE`, `REGISTER_UNSOLICITED_NOTIFICATION` and `GET_RX_STATE`. Nothing that changes a device (a test checks it).
+- **Tests:** `test_avdecc_controller` (32): a made-up network with the board (the real Entity, controller and Host), remotes running our own entity code, the Mac's fixture served byte for byte, and another controller.
+  - Names, labels, departure, expiry and restarts, an entity that doesn't answer, `IN_PROGRESS`, answers for another controller.
+  - Connecting both ways, the sink handed over, busy and `take`, formats set or refused, the clock set and the heard device fed, an ACMP timeout.
+  - The Host's loopback, a controller fault, the socket's commands, the report file, and the Daemon's own housekeeping.
+
+  `test_avdecc_cable` (1, Linux): the board and a remote over a veth pair with entityd's real raw sockets and filter, in a private network (`unshare -Urn`). The board's socket never receives the board's own frames, so its entity is reached only through the loopback; discovery and both connects work. All 714 tools tests pass on Linux.
+- **Mutants** (`scripts/mutants/d2_controller.json`): 27 of 27 caught. Three survived the first run (the `IN_PROGRESS` wait, answers meant for another controller, the `take` word) and got tests; the socket's permissions are checked on Linux only.
+- **Found by the tests:** `write_report`'s default path was fixed when the module loaded; the report's timer read the wall clock while everything else used the frame's time.
+
+**Stage 2, devd's AVB devices, 2026-12-21 (built and tested; not on the board yet).**
+
+- **Listing:** devd reads the controller's report (`avb-devices.json`) on every look, and at once when entityd says `avb` on `devd.sock` after writing it.
+  - Each entity is a device, `kind` `avb`, id `avb:<entity id>`. It is `connected` while one of its streams is connected to the board, else `available`.
+  - Its talker streams' channels are its `inputs`, its listener streams' its `outputs`, each with its `stream`.
+  - Ports: the board sink's 13–20 for the talker the board hears; the board source's 13–20 for every listener of the board's talker (shared, DQ1); none otherwise.
+  - `room` is `none` while another talker has the sink, and the device has a talker and nothing connected.
+  - `clock` is the controller's. A per-device `streams` list gives each stream's `direction` (`input` / `output`, the mixer's side), `index`, `name`, `connected` (`board`, `other` or null) and `reason`.
+  - An entity that doesn't answer is listed as not supported, with a reason.
+- **The pool:** "Network (AVB)" isn't a device any more. Its pool user stays, under the same id `network`, and holds the board's two streams' ports. Devices reach them only through a connection. A card's saved blocks still fit.
+- **`in-use`** tokens may name a stream: `<id>@input:<k>` / `<id>@output:<k>`. A stream token also marks its device as in use.
+- **The automatic connects** (§14.4), at every look:
+  - A routed talker stream gets the board's sink if it's free, or if none of the current talker's streams are routed (DQ2). One talker per look: of two routed talkers, the first keeps it.
+  - A routed listener stream gets the board's talker unless another talker has it ("busy": only `connect … take` takes it).
+  - Never a stream with a `reason`. Nothing is disconnected, except by the controller for a DQ2 hand-over.
+  - A request that didn't happen is asked again after 10 s, not at every look.
+- **Commands from the server** (for stage 3's `device/connect | disconnect`): `connect <id> input|output <k> [take]`, `disconnect <id> input|output <k>`.
+  - devd checks them first: the device is there and read, the stream exists, its format fits, and the sink isn't in use by a routed talker unless `take`. A disconnect must be of a stream connected to the board.
+  - devd passes them to the controller in the controller's terms (the device's `out` / `in`).
+- **Not changed yet (stage 3):** the server and its simulator still have "Network (AVB)", and the server sends `in-use` with device ids only. With stage 2 alone on a board, AVB devices are listed and nothing is connected automatically.
+- **Tests:** `test_devd_avb` (21). devd runs against the real controller on the made-up network of `test_avdecc_controller`, its requests passed on as entityd does.
+  - The Mac's dump as macOS connected it: "StudioRunner AVB", ports 13–20 both ways, `clock: board`, nothing asked even when routed.
+  - Available until connected, no room, shared listeners, an entity that doesn't answer, no controller.
+  - Each automatic rule, including DQ2 both ways, one talker at a time, busy, format, the retry, and the clock and feed after an automatic connect.
+  - The commands and their refusals.
+
+  test_devd's tests changed for the network device. All 736 tools tests pass on Linux.
+- **Mutants** (`scripts/mutants/d2_devd.json`): 18 of 18 caught; the poke to devd is checked on Linux only. Two more were dropped as equivalent:
+  - A check that a device was read before connecting: a device being read has no streams. The check is gone.
+  - "Already connected": the DQ2 and busy rules skip that stream anyway. The check stays, for the reader.
+
+**Stage 3, the server, the simulator and the documents, 2026-12-21 (built and tested; not on the board yet).**
+
+- **The device table** (`mixer_devices.DeviceTable`):
+  - The state `available`.
+  - Per AVB device, `streams` as devd lists them (`connected` is `"board"`, `"other"` or null, more than §7.1's true/false).
+  - `sharesOutputsWith` while the board feeds two or more listeners (DQ1).
+  - `in-use` now names the AVB streams with routed channels (`<id>@input:<k>`), which is what lets devd connect them.
+- **`device/connect "<id>" "input"|"output" <stream> ["take"]` and `device/disconnect`:**
+  - The server checks them, with the reason: the device is AVB and present, the stream exists, it's not connected already, and its `reason`.
+  - DQ2: the board's input is refused while the talker it hears has routed channels. A listener connected to another device is refused too. `take` overrides both.
+  - Then the command is echoed and goes to devd; the `config/changed` follows devd's next report.
+- **The move rule by port (DQ1):** two destinations are one output if they're the same endpoint, or two active endpoints on the same port now, as for a `set` and a recall alike. Inactive endpoints are their own outputs.
+  - When ports change under the patch (a second listener connected later), the full push gives each port to the lower channel only; the other stays routed and silent. Without this, two channels would write one port in the hardware patch.
+- **The simulator** runs devd's own AVB code (`devd.Devd`: the listing, the automatic connects, the command checks) on `mixer_devices.SimAvb`, a made-up controller:
+  - `sim:mac` (connected both ways, as macOS connects the Mac; plugged by default, in the old network device's place, so endpoint numbers and ports are as before);
+  - `sim:avb-interface` (follows the board's clock);
+  - `sim:avb-stagebox` (`mismatch` when heard);
+  - `sim:avb-speaker`;
+  - `sim:avb-busy` (fed by another device);
+  - `sim:avb-24bit` (`reason` `format`).
+- **Tests:**
+  - `test_mixer_devices`: 13 new (the simulator's AVB devices and the table's AVB parts).
+  - `test_osc_mixer_server`:
+    - `AvbDevices` (7): routing connects, DQ2 both ways, connect and disconnect with echoes on two controllers, every refusal, the move rule by port, a recall.
+    - `DevicePortsInProcess`: the one-channel-per-port push.
+  - Existing tests: "Network (AVB)" became `sim:mac` (same endpoint numbers and ports, new labels).
+  - All 755 tools tests pass on Linux.
+- **Mutants** (`scripts/mutants/d2_server.json`): 23 of 23 caught. Four survived the first run and got tests: the simulator's busy check, endpoints without a port, the recall by port, the full push.
+- **Documents:**
+  - The OSC Standard: *Devices* (`avb` devices, `available`, `streams`, `sharesOutputsWith`, `own` / `mismatch`, the two commands), *I/O patch* (one output, several endpoints), and the change log.
+  - The controller spec: §5a, the simulator's AVB devices with scenarios 6–9, the checklist.
+  - The facts database: discovery and colours brought up to date.
+- **On the board's state:** "Network (AVB)" becomes a missing device, and channels routed to it go silent until routed to the AVB device again (bench step 1 says so).
+
+**Next:** stage 4, the image with D2 and the bench (§14.7, §14.11).
+
+### 14.11 The image and its bench
+
+**The image:** `build/sd/d2-avb-20261222.wic.xz`, 109,469,444 bytes, MD5 `ecfa2f31c1c5d9039e7a43b9175d67ad`, the same on both ends, `xz -t` OK. 15,143 tasks, all succeeded.
+
+**A first build was replaced before anyone flashed it** (MD5 `75c1fe02…`). While I was writing the bench steps, I found that devd reconnected a routed stream within a second of the user's `device/disconnect`. That went against §14.7 step 4: the routing stays and goes silent. Fix: a user's disconnect holds the stream (`Devd.held`) until a `connect`, or until its channels are unrouted and routed again. Two new tests in `test_devd_avb` and three new mutants in `d2_devd.json`, all caught. All 759 tools tests pass on Linux. Only devd's package was rebuilt. Its `VERSION` reads `d69a86a-dirty +untracked`: D1's commit plus all of D2, uncommitted when it was built.
+
+**What is in it:** d1's boot files and kernel, unchanged (so tc1's FPGA design and the AVB engine), plus D2: the controller in `avb_entityd`, devd's AVB devices, and the server's.
+
+**Checked inside the `.wic`:**
+- The partition table is d1's but for the root partition's size.
+- Both boot partitions hold the same files as d1's (`boot.bin`, `boot.scr`; the second is empty in both).
+- `/boot`'s kernel is the same.
+- The 10 AVDECC, devd and server files match the repo byte for byte, and they import.
+- `fpgamixer-avb-entity`, `fpgamixer-devd` and `fpgamixer-osc` start at boot.
+- The image's own server, run from its files on the VM in simulation:
+  - lists `sim:mac` connected both ways with `clock: board`;
+  - plugging `sim:avb-speaker` and `device/connect` give the echo and `config/changed`;
+  - both devices then list each other in `sharesOutputsWith`;
+  - no errors in its log.
+
+**The bench** (the user; about 15 minutes, the Mac only, §14.7).
+- **Keep d1's card as the fallback** and flash another one: tc1's, if there are only two cards. d1 replaces it as the fallback.
+- The new card starts blank: the patch begins empty, and no "Network (AVB)" appears. Store the mix from the app first if you want it.
+- Flashing and rebooting pause the Mac's AVB audio. Step 6 stops the board hearing the Mac, but the Mac keeps hearing the board: the board's talker never pauses.
+- Start the Mac's AVB audio before booting the board, as usual.
+- The Mac's channels are new endpoints, after the computer's and the USB devices'. The app's flat pickers list them as "StudioRunner AVB · Out 1"… and "… · In 1"…. Channels in OSC paths count from 0.
+
+1. **Flash, boot, forget the old card's SSH key** (full power-off after flashing):
+   ```powershell
+   ssh-keygen -R 10.0.0.2
+   ```
+2. **What the controller and devd see** (read-only):
+   ```powershell
+   ssh -t amd-edf@10.0.0.2 'cat /run/fpgamixer/avb-devices.json; echo; cat /run/fpgamixer/devices.json; echo; sudo fpgamixer-health'
+   ```
+   Expect:
+   - In `avb-devices.json`, one device "StudioRunner AVB", `state` `ready`, its `out` and `in` streams `connected` `board`, `clock` `board`; `board.sink` is it.
+   - In `devices.json`, `avb:<its id>` `connected`, its inputs and outputs on ports 13–20, and no "network" device.
+   - The health summary as for d1, with 0 restarts.
+   - If macOS hasn't connected the board yet, the Mac shows `available` (no ports): note it and go on.
+3. **The controller's own log** (read-only):
+   ```powershell
+   ssh -t amd-edf@10.0.0.2 'sudo journalctl -b -u fpgamixer-avb-entity --no-pager | grep -E "avdecc-ctl|fault"'
+   ```
+   Expect "found …", then "… read: 'StudioRunner AVB', 1 talker / 1 listener stream(s)", and no "controller fault".
+4. **§14.7 step 1, the name and the alias.** From the PC:
+   ```powershell
+   python tools\osc_console.py --host 10.0.0.2 --tcp-port 8000 --udp-port 8001
+   ```
+   then, with the Mac's id from step 2:
+   ```text
+   /mixer/device/alias "avb:<the Mac's id>" "MacBook Pro"
+   ```
+   It's echoed, then `config/changed`. Restarting the Mac comes last (step 8).
+5. **§14.7 steps 2–3:** in the app, route "MacBook Pro · Out 1" to an input channel, and an output channel to "MacBook Pro · In 1". Play on the Mac: the input meter moves. Send a tone or the input back: the Mac's meter moves.
+6. **§14.7 step 4, a disconnect** (the board stops hearing the Mac; the Mac keeps hearing the board). In the console:
+   ```text
+   /mixer/device/disconnect "avb:<the Mac's id>" input 0
+   ```
+   Expect the echo, then `config/changed`, and the input meter stops, the routing kept, the Mac's inputs inactive. The board doesn't connect it again by itself (unless macOS does; write down which happens). Wait 15 s to be sure, then reconnect:
+   ```text
+   /mixer/device/connect "avb:<the Mac's id>" input 0
+   ```
+7. **§14.7 steps 5–6:** in the Mac's Network Device Browser, the board's connections show as before. Step 2's command shows `clock` `board` for the Mac.
+8. **Restart the Mac** (§14.7 step 1's check), then run step 2's command again. Is it the same `avb:` id? If the id is new, the routing stays with the old one, now `missing`. Write down which happens.
+9. **Reboot the board** (§14.7 step 7):
+   ```powershell
+   ssh -t amd-edf@10.0.0.2 'sudo reboot'
+   ```
+   The alias and the routing come back, and the board reconnects what's routed. If the Mac stops sending, unplug its network cable briefly.

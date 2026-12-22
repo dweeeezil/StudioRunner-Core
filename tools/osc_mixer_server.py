@@ -405,6 +405,26 @@ def device_port(endpoint):
     return DEVICES.port(endpoint) if DEVICES is not None else 0
 
 
+def one_channel_per_port(entries, port):
+    """{output channel: endpoint} with every port written once: a later
+    channel whose endpoint is on a port an earlier one has is silent. The
+    move rule keeps this true when a destination is set; it can stop being
+    true only when ports change under the patch (D2: a second AVB listener
+    connected to the board's talker, DQ1), and then the lower channel keeps
+    the output until the user routes it again."""
+    seen, out = set(), {}
+    for c in sorted(entries, key=int):
+        v = entries[c]
+        p = port(v) if v else 0
+        if p and p in seen:
+            log(f"Output channel {c}: its destination's port {p} is another channel's: silent")
+            out[c] = 0.0
+            continue
+        seen.add(p)
+        out[c] = v
+    return out
+
+
 class PatchPart:
     """One patch window (mixer_hw.PatchHW) serving one module of a channel
     zone: 'source' on inputChannel, 'destination' on outputChannel. With hw
@@ -1001,6 +1021,8 @@ class GainBackend(Backend):
         pm = self.patch.module
         entries = {c: (self.hide[1] if self._hidden(c, pm) else v)
                    for c, v in self.stored_entries(state).items()}
+        if self.zone == "outputChannel":
+            entries = one_channel_per_port(entries, self.patch.port)
         self.patch.write(entries)
         if self.patch.hw is not None:
             log(f"Pushed {len(entries)} {self.zone} {pm}(s) to the PL "
@@ -1728,7 +1750,20 @@ def destination_holders(param, value, state):
     backend = BACKENDS.get(param.zone)
     return [str(ch) for ch in range(backend.n)
             if str(ch) != param.index
-            and state.get(f"{param.zone}/{ch}/{param.module}", default=0.0) == value]
+            and same_output(state.get(f"{param.zone}/{ch}/{param.module}", default=0.0), value)]
+
+
+def same_output(a, b):
+    """Two destinations that are one I/O output: the same endpoint, or two
+    endpoints on the same port now (D2, DQ1: every listener of the board's
+    one AVB talker stream hears the same 8 ports, so "Mac · In 3" and
+    "Speaker · In 3" are one output)."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    pa = device_port(a)
+    return pa != 0 and pa == device_port(b)
 
 
 def set_count(param, applied, state, registry, via):
@@ -2067,7 +2102,7 @@ def recall_destinations(by_zone, state):
         final[index] = value
         if value:
             for other, held in final.items():
-                if other != index and held == value:
+                if other != index and same_output(held, value):
                     final[other] = 0.0
     for index, value in final.items():
         if value != current[index]:
@@ -2346,6 +2381,8 @@ def handle_device(tail, args, state, registry, reply, via):
             echo = [endpoint_arg(args[0]), args[1]]
         elif verb == "forget" and len(args) == 1 and isinstance(args[0], str):
             return forget_device(args[0], state, registry, reply, via)
+        elif verb in ("connect", "disconnect"):
+            return connect_device(verb, args, state, registry, reply, via)
         elif verb in ("alias", "label", "forget"):
             return send_error(reply, state, path, "wrong arguments: alias \"<id>\" \"<text>\", "
                               "label <endpoint> \"<text>\", forget \"<id>\"", via)
@@ -2358,6 +2395,32 @@ def handle_device(tail, args, state, registry, reply, via):
         registry.broadcast(encode_message(f"/{state.mixer_name}/{path}", echo))
         registry.broadcast(encode_message(f"/{state.mixer_name}/{CONFIG_CHANGED}", []))
     log(f"    [{via}] {path} {echo[0]!r} = {echo[1]!r}")
+
+
+def connect_device(verb, args, state, registry, reply, via):
+    """device/connect "<id>" "input"|"output" <stream> ["take"] and
+    device/disconnect "<id>" "input"|"output" <stream> (D2, standard
+    "Devices"), under the ordering lock: an AVB stream to or from the
+    board. Checked here (with the reason), echoed to every controller, then
+    devd does it; the config/changed comes with devd's next report."""
+    path = f"device/{verb}"
+    take = verb == "connect" and len(args) == 4 and args[3] == "take"
+    stream = endpoint_arg(args[2]) if len(args) >= 3 else None
+    if len(args) != 3 + take or not isinstance(args[0], str) or args[1] not in ("input", "output") \
+            or stream is None or stream < 0:
+        return send_error(reply, state, path, f'wrong arguments: {verb} "<id>" "input"|"output" <stream>'
+                          + (' ["take"]' if verb == "connect" else ""), via)
+    ident, side = args[0], args[1]
+    why = DEVICES.connect_refusal(verb, ident, side, stream, routed_endpoints(state), take=take)
+    if why is None:
+        why = DEVICE_SOURCE.connect(verb, ident, side, stream, take=take)
+    if why is not None:
+        return send_error(reply, state, path, why, via)
+    echo = [ident, side, stream] + (["take"] if take else [])
+    registry.broadcast(encode_message(f"/{state.mixer_name}/{path}", echo))
+    log(f"    [{via}] {path} {' '.join(map(str, echo))}")
+    if isinstance(DEVICE_SOURCE, mixer_devices.SimDevices):
+        poll_devices(state, registry)               # done at once: the config/changed now
 
 
 def forget_device(ident, state, registry, reply, via):
@@ -2683,9 +2746,10 @@ def main():
                    help=f"with --hw: devd's report (default {mixer_devices.DEVICES_FILE}); "
                         f"devd's commands go to {mixer_devices.DEVD_SOCKET}")
     p.add_argument("--devd-socket", default=mixer_devices.DEVD_SOCKET, help=argparse.SUPPRESS)
-    p.add_argument("--sim-devices", default="sim:interface",
+    p.add_argument("--sim-devices", default=",".join(mixer_devices.SimDevices.DEFAULT),
                    help="without --hw: the made-up devices plugged in at the start, comma-separated "
-                        f"(default sim:interface; '' = none; there are {', '.join(sorted(mixer_devices.SimDevices.CATALOG))})")
+                        f"(default {','.join(mixer_devices.SimDevices.DEFAULT)}; '' = none; "
+                        f"there are {', '.join(sorted(mixer_devices.SimDevices.CATALOG))})")
     args = p.parse_args()
     VERBOSE = args.verbose
     if args.hw and args.meter_source != "none":

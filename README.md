@@ -164,7 +164,8 @@ SD-card images are built on a Linux VM and kept in `build/sd/` (not in git). All
 |---|---|---|---|
 | `p15a-sources-20261008` | fallback | 2026-10-08 | `1179c83d` |
 | `p15e-hardening-20261026` | baseline | 2026-10-26 | `158f9344` |
-| `tc1-timecode-20261119` | on-board | 2026-11-19 | `8d114012` |
+| `tc1-timecode-20261119` | fallback | 2026-11-19 | `8d114012` |
+| `d1-devices-20261221` | on-board | 2026-12-21 | `a2c27ff5` |
 <!-- facts:images:end -->
 
 ## Repo layout

@@ -117,7 +117,7 @@ class StressRun(ServerCase):
             dests = [v for p, v in (s.random_change() for _ in range(4000)) if p.endswith("/destination")]
             labels = {s.m.labels[v] for v in dests}
             self.assertEqual(any(l.startswith("Sim USB Interface") for l in labels), expect_analog, labels)
-            self.assertNotIn("Network (AVB) \u00b7 1", labels)      # held by the protected output 1
+            self.assertNotIn("Sim Computer (AVB) \u00b7 In 1", labels)   # held by the protected output 1
             self.assertGreater(len(labels), 10)
             if not allow:                                           # protected outputs: only names change
                 touched = {p for p, _v in (s.random_change() for _ in range(2000))

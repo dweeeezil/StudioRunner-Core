@@ -1,0 +1,164 @@
+[
+ {
+  "name": "own entity listed",
+  "file": "tools/avdecc_controller.py",
+  "old": "if not d.present or d.hidden:",
+  "new": "if not d.present:"
+ },
+ {
+  "name": "restart not noticed",
+  "file": "tools/avdecc_controller.py",
+  "old": "restarted = a[\"available_index\"] < d.index or a[\"model_id\"] != d.model_id",
+  "new": "restarted = a[\"model_id\"] != d.model_id"
+ },
+ {
+  "name": "departing ignored",
+  "file": "tools/avdecc_controller.py",
+  "old": "            if d is not None and d.present:\n                d.present = False",
+  "new": "            if False:\n                d.present = False"
+ },
+ {
+  "name": "valid time not enforced",
+  "file": "tools/avdecc_controller.py",
+  "old": "if d.present and now > d.valid_until:",
+  "new": "if False:"
+ },
+ {
+  "name": "no retry",
+  "file": "tools/avdecc_controller.py",
+  "old": "if tries < TRIES and d.present:\n                    self._send_aem",
+  "new": "if False:\n                    self._send_aem"
+ },
+ {
+  "name": "in progress taken as answer",
+  "file": "tools/avdecc_controller.py",
+  "old": "if r[\"status\"] == AEM_IN_PROGRESS:",
+  "new": "if False:"
+ },
+ {
+  "name": "other controllers' responses taken",
+  "file": "tools/avdecc_controller.py",
+  "old": "if r[\"message_type\"] != AECP_AEM_RESPONSE or r[\"controller\"] != self.cid:",
+  "new": "if r[\"message_type\"] != AECP_AEM_RESPONSE:"
+ },
+ {
+  "name": "plus split without count check",
+  "file": "tools/avdecc_controller.py",
+  "old": "and len(parts) == count and",
+  "new": "and"
+ },
+ {
+  "name": "cut-off names split",
+  "file": "tools/avdecc_controller.py",
+  "old": "elif count > 1 and not full and",
+  "new": "elif count > 1 and"
+ },
+ {
+  "name": "rx from others not learned",
+  "file": "tools/avdecc_controller.py",
+  "old": "            if name == \"CONNECT_RX_RESPONSE\":\n                self.rx[key]",
+  "new": "            if name == \"CONNECT_RX_RESPONSE\" and a[\"controller\"] == self.cid:\n                self.rx[key]"
+ },
+ {
+  "name": "busy not refused",
+  "file": "tools/avdecc_controller.py",
+  "old": "if other is not None and other != talker and not take:",
+  "new": "if False:"
+ },
+ {
+  "name": "no hand-over disconnect",
+  "file": "tools/avdecc_controller.py",
+  "old": "        if old is not None:\n            steps.append((\"disconnect\", old))",
+  "new": "        if False:\n            steps.append((\"disconnect\", old))"
+ },
+ {
+  "name": "format never set",
+  "file": "tools/avdecc_controller.py",
+  "old": "            if struct.unpack_from(\">Q\", ld.desc[key], 74)[0] == arg:",
+  "new": "            if True:"
+ },
+ {
+  "name": "format check skipped",
+  "file": "tools/avdecc_controller.py",
+  "old": "            return None if s[\"format\"] in self.stream(b, IN, 0)[\"formats\"] else \"format\"",
+  "new": "            return None"
+ },
+ {
+  "name": "clock never set",
+  "file": "tools/avdecc_controller.py",
+  "old": "if src is not None and d.clock_current.get(src[0]) != src[1]:",
+  "new": "if False:"
+ },
+ {
+  "name": "heard device not fed",
+  "file": "tools/avdecc_controller.py",
+  "old": "                self.connect(device_id(d.eid), IN, i, now)\n                return",
+  "new": "                return"
+ },
+ {
+  "name": "ACMP failure taken as success",
+  "file": "tools/avdecc_controller.py",
+  "old": "            next_step(None if st == ACMP_SUCCESS else self._status(st))",
+  "new": "            next_step(None)"
+ },
+ {
+  "name": "ops never cleared on failure",
+  "file": "tools/avdecc_controller.py",
+  "old": "            if why:\n                self.ops.pop(lkey, None)",
+  "new": "            if why:\n                pass"
+ },
+ {
+  "name": "no loopback to the entity",
+  "file": "tools/avb_entityd.py",
+  "old": "        if self._local(dst) and self.entity is not None:",
+  "new": "        if False:"
+ },
+ {
+  "name": "no loopback to the controller",
+  "file": "tools/avb_entityd.py",
+  "old": "        if self._local(dst) and self.controller is not None:",
+  "new": "        if False:"
+ },
+ {
+  "name": "unicast elsewhere looped",
+  "file": "tools/avb_entityd.py",
+  "old": "        return bytes(dst) in (P.ADP_ACMP_MAC, self.mac)",
+  "new": "        return True"
+ },
+ {
+  "name": "controller faults not caught",
+  "file": "tools/avb_entityd.py",
+  "old": "        if part is not self.controller:\n            return fn(*args)",
+  "new": "        if True:\n            return fn(*args)"
+ },
+ {
+  "name": "take word ignored",
+  "file": "tools/avb_entityd.py",
+  "old": "take=len(w) == 5,",
+  "new": "take=False,"
+ },
+ {
+  "name": "report never written",
+  "file": "tools/avb_entityd.py",
+  "old": "        if self.report_at is not None and now >= self.report_at:",
+  "new": "        if False:"
+ },
+ {
+  "name": "to the board on the wire",
+  "file": "tools/avb_entityd.py",
+  "old": "        if bytes(dst) != self.mac:",
+  "new": "        if True:"
+ },
+ {
+  "name": "socket world-writable",
+  "file": "tools/avb_entityd.py",
+  "old": "        os.chmod(AVB_SOCK, 0o660)",
+  "new": "        os.chmod(AVB_SOCK, 0o666)"
+ },
+ {
+  "name": "mismatch never reported",
+  "file": "tools/avdecc_controller.py",
+  "old": "        theirs = \"mismatch\" if sink is not None and sink[0] == d.eid else \"own\"",
+  "new": "        theirs = \"own\""
+ }
+]

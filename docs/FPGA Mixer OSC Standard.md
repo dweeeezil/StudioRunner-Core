@@ -281,6 +281,7 @@ Optional (`inputChannel` lists the module `source`, `outputChannel` lists `desti
 
 - **`source`** (`enum`, on `inputChannel`): the input endpoint the channel takes its signal from. **0 = None** (silence). Several input channels may use the same input.
 - **`destination`** (`enum`, on `outputChannel`): the output endpoint the channel feeds. **0 = None** (it feeds nothing). An output belongs to **at most one** output channel: a `set` of a destination that another output channel has **moves it**: that channel's `destination` becomes 0. The echo is the requested `set` first, then `outputChannel/<other>/destination 0`; both take effect together. To send one mix to several outputs, route a bus to several output channels.
+- **One output, several endpoints:** two endpoints can be the same output of the mixer: on the reference server, every AVB listener fed by the mixer's one AVB talker stream hears the same 8 outputs, so "MacBook Pro · In 3" and "Speaker · In 3" are one output (*Devices*, `sharesOutputsWith`). The move rule takes them as one while both are active: routing one moves the other, and both play the same channel. An inactive endpoint is its own output until it is active. If two output channels come to share an output later (a second listener connected), the lower channel plays it and the other is silent, its `destination` kept, until the user routes one of them again.
 - **Options:** the config lists them (`options`) with their labels (`optionLabels`, *Config*), grouped by device, each labelled "Device · channel"; controllers show the labels in a picker and **never assume a numbering**. An endpoint's number is stable: it keeps it across power cycles, unplugging and replugging, and other devices coming and going, until the device is forgotten (*Devices*). Input and output endpoints are numbered in one series, so a number names one endpoint.
 - **Silent endpoints:** an endpoint of a missing device, or one the mixer has no port for (`active` false in the `devices` block), stays a valid value: the channel keeps it and is silent until the device and its port return, when it plays again with no change to the patch.
 - **Default: 0 for every channel.** A mixer that has never been patched is silent; nothing is patched for you.
@@ -292,13 +293,13 @@ In the config (shortened; `destination` is described the same way, with the outp
 "modules": {
   "source": { "type": "enum", "options": [0, 1, 2, ..., 17, ..., 33, 34, 35, 36],
               "optionLabels": ["None", "Computer (USB) · 1", "Computer (USB) · 2", ...,
-                               "Network (AVB) · 1", ..., "M2 · In 1", "M2 · In 2", ...],
+                               "MacBook Pro · Out 1", ..., "M2 · In 1", "M2 · In 2", ...],
               "default": 0, "group": "patch" }
 }
 ```
 
 ```
-/<name>/set/inputChannel/0/source        17.0     input 1 ← Network (AVB) · 1
+/<name>/set/inputChannel/0/source        17.0     input 1 ← MacBook Pro · Out 1
 /<name>/set/outputChannel/2/destination  11.0     output 3 → Computer (USB) · 3
 ```
 
@@ -317,6 +318,13 @@ Optional: a mixer that lists `"devices"` in `capabilities`. The config's top-lev
     "inputs":  [ { "endpoint": 41, "label": "Kick", "ownLabel": "Analogue 1", "active": true }, ...,
                  { "endpoint": 45, "label": "Analogue 5", "ownLabel": "Analogue 5", "active": false }, ... ],
     "outputs": [ ... ] },
+  { "id": "avb:001b92fffe0a1c3d", "kind": "avb", "name": "StudioRunner AVB", "alias": "MacBook Pro",
+    "state": "connected", "supported": true, "clock": { "mode": "board" },
+    "streams": [ { "direction": "input",  "index": 0, "name": "Output 1-8", "connected": "board", "reason": null },
+                 { "direction": "output", "index": 0, "name": "Input 1-8",  "connected": "board", "reason": null } ],
+    "sharesOutputsWith": [ "avb:02000000000000a1" ],
+    "inputs":  [ { "endpoint": 17, "label": "Out 1", "ownLabel": "Out 1", "active": true }, ... ],
+    "outputs": [ { "endpoint": 25, "label": "In 1", "ownLabel": "In 1", "active": true }, ... ] },
   { "id": "usb:1a2b:0001:port-1-1.3", "kind": "usbHost", "name": "USB MIDI Keyboard", "alias": "", "state": "connected",
     "supported": false, "reason": "no audio streams", "inputs": [], "outputs": [] }
 ]
@@ -325,14 +333,16 @@ Optional: a mixer that lists `"devices"` in `capabilities`. The config's top-lev
 | Key | |
 |---|---|
 | `id` | the device's identity, stable across power cycles and replugging (opaque to controllers; the commands below take it) |
-| `kind` | `usbHost` (a USB audio device plugged into the mixer), `usbDevice` (a computer the mixer is a USB sound card for), `avb` (the network) |
+| `kind` | `usbHost` (a USB audio device plugged into the mixer), `usbDevice` (a computer the mixer is a USB sound card for), `avb` (a device on the network, found by the mixer's own AVDECC controller) |
 | `name`, `alias` | the device's own name, and the user's (`""` = none). Show the alias if there is one, else the name |
-| `state` | `connected`, or `missing`: seen before, not there now. A missing device's endpoints stay pickable and silent |
+| `state` | `connected`; `available` (`avb` only: on the network, none of its streams connected to the mixer; its endpoints are inactive, and routing one connects it, see below); or `missing`: seen before, not there now. A missing device's endpoints stay pickable and silent |
 | `supported` | `false`: present, but the mixer can't use it (`reason` says why); it has no endpoints and isn't remembered |
-| `clock` | while present: `{"mode": "board"}` (runs on the mixer's clock) or `{"mode": "resampled"}` (its own clock, resampled) |
+| `clock` | while present: `{"mode": "board"}` (runs on the mixer's clock), `{"mode": "resampled"}` (its own clock, resampled), and for `avb`: `{"mode": "own"}` (its own clock; the mixer doesn't hear it) or `{"mode": "mismatch"}` (the mixer hears it, but it doesn't follow the mixer's clock: expect clicks) |
 | `room` | while present: `ok`, `short` (the mixer had ports for only some of its channels: the rest are inactive) or `none` (for none of them: often another device of the same kind has them) |
 | `rate` | the device's own sample rate in Hz, when it isn't the mixer's |
-| `inputs`, `outputs` | its endpoints: `endpoint` (the number the patch uses), `label` (to show: the user's, else the device's), `ownLabel` (the device's), `active` (it has a port now; false while the device is missing, or without room) |
+| `inputs`, `outputs` | its endpoints: `endpoint` (the number the patch uses), `label` (to show: the user's, else the device's), `ownLabel` (the device's), `active` (it has a port now; false while the device is missing, or without room, or for `avb` while its stream isn't connected) |
+| `streams` | `avb`, while present: its streams. `direction` (`input`: it sends to the mixer, its channels are `inputs`; `output`: the mixer sends to it), `index` (per direction, from 0), `name` (the device's), `connected` (`"board"`: to the mixer, `"other"`: to another device, `null`: not connected) and `reason` (`null`, or why it can't be connected to the mixer, e.g. `"format"`) |
+| `sharesOutputsWith` | `avb`, while the mixer feeds it and others: the ids of the devices that hear the same outputs (*I/O patch*, one output, several endpoints) |
 
 The commands, controller → mixer over TCP; each is echoed to **every** controller as sent (the text as stored), then `config/changed`, and refused with an *Error reply* (path `device/alias` etc.) when it can't happen:
 
@@ -340,10 +350,18 @@ The commands, controller → mixer over TCP; each is echoed to **every** control
 /<name>/device/alias   "<id>" "<text>"     rename a device (stored; "" = its own name)
 /<name>/device/label   <endpoint:int> "<text>"    rename one endpoint (stored; "" = the device's label)
 /<name>/device/forget  "<id>"              drop a missing device and its endpoints
+/<name>/device/connect    "<id>" "input"|"output" <stream:int> ["take"]    an avb stream to the mixer
+/<name>/device/disconnect "<id>" "input"|"output" <stream:int>             and away from it
 ```
 
 - **Text** follows *Channel names* (at most `maxLength` bytes of the `name` module, 32 on the reference server; no control characters).
-- **`forget`** is refused while the device is present (the computer and the network always are). It frees the endpoint numbers for good: every channel using one is set to 0 (each echoed as a `set`, after the `device/forget` echo), and so is the timecode source; if the device comes back it is a new device with new endpoints.
+- **`connect` / `disconnect`** (`avb` devices). Usually not needed: **routing an endpoint of an `available` device connects its stream**, and a stream whose channels are routed stays connected. **`disconnect` sticks:** the routing stays, silent, and the mixer doesn't connect that stream again by itself until a `connect`, or until its channels are unrouted and routed again. The echo is as sent; the `config/changed` comes when the connection is made (on the reference server within a second or two). Refused with the reason when:
+  - the device isn't present, isn't `avb`, or has no such stream;
+  - the stream can't be connected (its `reason`), is connected already, or (`disconnect`) isn't connected to the mixer;
+  - the mixer hears one device at a time, and the one it hears has routed channels; or the device's stream is connected to another device (`connected` `"other"`).
+
+  `"take"` takes it anyway: the mixer stops hearing the other device, or the stream leaves the device it was connected to. Routing never takes a stream connected to another device; on the reference server, routing does take the mixer's input from a device none of whose channels are routed.
+- **`forget`** is refused while the device is present (the computer always is). It frees the endpoint numbers for good: every channel using one is set to 0 (each echoed as a `set`, after the `device/forget` echo), and so is the timecode source; if the device comes back it is a new device with new endpoints.
 - Aliases and labels are kept across a power cycle; snapshots don't carry them (they belong to the devices, not the mix).
 
 Reference implementation (informative): the board's server takes the devices from the device service (`devd`, FPGAmixer `docs/discovery_proposal_2026-12-15.md` §13); the simulator has made-up devices, plugged and unplugged with `/<name>/sim/plug "<id>"` and `/<name>/sim/unplug "<id>"` (not part of this standard; a refusal lists the ids). The controller's spec is FPGAmixer `docs/devices_controller_spec_2026-12-21.md`.
@@ -511,3 +529,4 @@ Optional: a mixer may not implement it, and controllers then fall back to TCP st
 - **17 Nov 2026:** *Inserts*: the type `eq` (41 modules; the controller spec, §13). Additive, `schemaVersion` stays 1.
 - **18 Nov 2026:** *Timecode* (the `timecode` command kind, `system/timecodeSource`, the `"timecode"` capability). Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/timecode_proposal_2026-11-18.md`; the controller's spec is `docs/timecode_controller_spec_2026-11-18.md`.
 - **21 Dec 2026:** *Devices* (the config's `devices` array, the `"devices"` capability, the `device` command kind: `device/alias`, `device/label`, `device/forget`), *I/O patch* and *Timecode* by endpoint instead of by port (still enum options with labels, so a controller that follows the config needs no change), `config/changed` when the devices change, *Channel colours* (the `color` module). Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/discovery_proposal_2026-12-15.md` (§5, §7, §13; colours §13.3a); the controller's spec is `docs/devices_controller_spec_2026-12-21.md`.
+- **21 Dec 2026 (AVB devices):** *Devices*: `avb` devices from the mixer's own AVDECC controller; the state `available`; the keys `streams` and `sharesOutputsWith`; the clock modes `own` and `mismatch`; `device/connect` and `device/disconnect`. *I/O patch*: endpoints that are one output (AVB listeners of the mixer's one talker stream) count as one for the move rule. The reference server's "Network (AVB)" device is gone: its ports belong to whichever AVB devices are connected. Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/discovery_proposal_2026-12-15.md` §14 (DQ1, DQ2).

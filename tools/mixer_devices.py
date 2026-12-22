@@ -25,9 +25,16 @@ in the form stored() returns. Aliases and labels follow the channel-name
 rules (at most 32 bytes, no control characters).
 
 Two device sources give the reports: FileDevices (the board: devd's file,
-and devd's command socket for 'in-use' and 'forget') and SimDevices (the
-simulator: made-up devices that can be plugged and unplugged, given ports by
-devd's own allocator on today's pool).
+and devd's command socket for 'in-use', 'forget', 'connect' and
+'disconnect') and SimDevices (the simulator: made-up devices that can be
+plugged and unplugged, given ports by devd's own allocator on today's pool;
+its AVB devices run on devd's own AVB rules, D2).
+
+AVB devices (D2, sec. 14.4): present while the board's controller sees them;
+`connected` while one of their streams is connected to the board, else
+`available`. Their streams are listed (the mixer's side: an `input` stream
+is the device's talker); `in-use` names the AVB streams with routed
+channels (<id>@input:<k>), so devd can connect them.
 """
 
 import json
@@ -186,7 +193,9 @@ class DeviceTable:
 
     def state_of(self, ident):
         d = self.present.get(ident)
-        return "connected" if d is not None and d["state"] == "connected" else "missing"
+        if d is None:
+            return "missing"
+        return d["state"] if d["state"] in ("connected", "available") else "missing"
 
     def port(self, endpoint):
         """The port endpoint `endpoint` uses now, 0 if none (or 0 itself)."""
@@ -202,9 +211,69 @@ class DeviceTable:
         return {e.number for d in self.devices.values() for e in d.endpoints()}
 
     def in_use(self, endpoints):
-        """The ids of the devices owning any of `endpoints`, sorted."""
+        """devd's 'in-use' words for `endpoints`, sorted: the ids of the
+        devices owning any of them, and for an AVB device each stream
+        they're in (<id>@input:<k> / <id>@output:<k>)."""
         used = {int(n) for n in endpoints if n}
-        return sorted(d.id for d in self.devices.values() if any(e.number in used for e in d.endpoints()))
+        out = set()
+        for d in self.devices.values():
+            for direction, key in DIRECTIONS:
+                for e in d.side(key):
+                    if e.number in used:
+                        out.add(d.id)
+                        if d.kind == "avb":
+                            out.add(f"{d.id}@{'input' if direction == 'in' else 'output'}:{e.stream}")
+        return sorted(out)
+
+    def stream_endpoints(self, ident, side, stream):
+        """The endpoints of one stream of a device ('input' / 'output')."""
+        d = self.devices.get(ident)
+        key = "inputs" if side == "input" else "outputs"
+        return {e.number for e in d.side(key) if e.stream == stream} if d else set()
+
+    def streams_of(self, ident):
+        """A present device's streams, as devd lists them ([] if none)."""
+        entry = self.present.get(ident) or {}
+        return [s for s in entry.get("streams", []) if isinstance(s, dict)]
+
+    def sink(self):
+        """(device id, stream) of the talker the board hears, or None."""
+        for ident, entry in self.present.items():
+            for s in self.streams_of(ident):
+                if s.get("direction") == "input" and s.get("connected") == "board":
+                    return ident, int(s.get("index", 0))
+        return None
+
+    def connect_refusal(self, verb, ident, side, stream, routed, take=False):
+        """Why device/connect or device/disconnect can't be done now, or
+        None. `routed`: the endpoints something routes (DQ2: the board's
+        sink is in use while the talker it hears has routed channels)."""
+        entry = self.present.get(ident)
+        if entry is None or entry.get("kind") != "avb" or entry.get("supported") is False:
+            return "not available (an AVB device on the network)"
+        s = next((x for x in self.streams_of(ident)
+                  if x.get("direction") == side and x.get("index") == stream), None)
+        if s is None:
+            return f"no {side} stream {stream}"
+        if verb == "disconnect":
+            return None if s.get("connected") == "board" else "not connected to the board"
+        if s.get("connected") == "board":
+            return "connected already"
+        if s.get("reason"):
+            return f"can't be connected: {s['reason']}"
+        if take:
+            return None
+        if side == "input":
+            sink = self.sink()
+            if sink is not None and self.stream_endpoints(sink[0], "input", sink[1]) & set(routed):
+                return f"the board's AVB input is in use by {self.shown(sink[0])} (take it with \"take\")"
+        elif s.get("connected") == "other":
+            return "connected to another talker (take it with \"take\")"
+        return None
+
+    def shown(self, ident):
+        d = self.devices.get(ident)
+        return d.shown() if d else ident
 
     def config(self):
         """The config's `devices` block (standard "Devices"): the devices
@@ -218,6 +287,12 @@ class DeviceTable:
             if entry is not None:
                 if isinstance(entry.get("clock"), str):
                     dev["clock"] = {"mode": entry["clock"]}
+                if d.kind == "avb":
+                    dev["streams"] = [{k: s.get(k) for k in ("direction", "index", "name", "connected",
+                                                              "reason")} for s in self.streams_of(d.id)]
+                    fed = self._fed()
+                    if d.id in fed and len(fed) > 1:
+                        dev["sharesOutputsWith"] = [i for i in fed if i != d.id]
                 if entry.get("room") in ("ok", "short", "none"):
                     dev["room"] = entry["room"]
                 if isinstance(entry.get("rate"), int):
@@ -235,6 +310,12 @@ class DeviceTable:
         return out
 
     # ----- the user's commands -----
+
+    def _fed(self):
+        """The AVB devices the board's talker feeds, in config order (DQ1:
+        they hear the same outputs)."""
+        return [i for i in self.devices if any(s.get("direction") == "output" and
+                                               s.get("connected") == "board" for s in self.streams_of(i))]
 
     def alias(self, ident, text):
         """Rename a device ("" = its own name). -> None, or the reason it's refused."""
@@ -316,15 +397,117 @@ class FileDevices:
     def forget(self, ident):
         self._send(f"forget {ident}")
 
+    def connect(self, verb, ident, side, stream, take=False):
+        """device/connect | disconnect to devd. -> None: sent (the result
+        shows in devd's next report)."""
+        self._send(f"{verb} {ident} {side} {stream}" + (" take" if take else ""))
+        return None
+
+
+class SimAvb:
+    """The simulator's AVDECC controller (D2): made-up AVB entities and the
+    board's one sink and one talker, reported as avdecc_controller does
+    (avb-devices.json), connected at once when devd asks. Per entity:
+    (name, talker channels, listener channels, follows the board's clock
+    from its stream input, takes the board's format, connected at plug:
+    'both' as macOS connects the Mac, 'other' for a listener someone else
+    feeds, or None)."""
+
+    CATALOG = {
+        "sim:mac": ("Sim Computer (AVB)", [f"Out {i}" for i in range(1, 9)],
+                    [f"In {i}" for i in range(1, 9)], True, True, "both"),
+        "sim:avb-interface": ("Sim AVB Interface", [f"Mic {i}" for i in range(1, 9)],
+                              [f"Monitor {i}" for i in range(1, 9)], True, True, None),
+        "sim:avb-stagebox": ("Sim AVB Stage Box", [f"Stage {i}" for i in range(1, 9)], [],
+                             False, True, None),
+        "sim:avb-speaker": ("Sim AVB Speaker", [], ["Left", "Right"] + [f"In {i}" for i in range(3, 9)],
+                            True, True, None),
+        "sim:avb-busy": ("Sim AVB Speaker (in use)", [], [f"In {i}" for i in range(1, 9)],
+                         True, True, "other"),
+        "sim:avb-24bit": ("Sim AVB 24-bit Device", [f"Out {i}" for i in range(1, 9)],
+                          [f"In {i}" for i in range(1, 9)], True, False, None),
+    }
+    BOARD = "00183efffe000001"
+
+    def __init__(self):
+        self.present = []           # ids, in plug order
+        self.sink = None            # (id, stream) the board hears
+        self.rx = {}                # id -> "board" | "other" | None, its listener stream 0
+
+    @staticmethod
+    def eid(ident):
+        import zlib                 # the same made-up entity id on every run
+        return f"02{zlib.crc32(ident.encode()):014x}"
+
+    def plug(self, ident):
+        self.present.append(ident)
+        conn = self.CATALOG[ident][5]
+        self.rx[ident] = {"both": "board", "other": "other"}.get(conn)
+        if conn == "both":
+            self.sink = (ident, 0)
+
+    def unplug(self, ident):
+        self.present.remove(ident)
+        self.rx.pop(ident, None)
+        if self.sink and self.sink[0] == ident:
+            self.sink = None
+
+    def command(self, text):
+        """devd's request ("connect <id> out|in <k> [take]", "disconnect ..."):
+        done at once, as the controller would. -> True if anything changed."""
+        w = text.split()
+        verb, ident, side = w[0], w[1], w[2]
+        if ident not in self.present:
+            return False
+        _n, talks, listens, follows, fits, _c = self.CATALOG[ident]
+        if not fits:
+            return False
+        if verb == "connect" and side == "out" and talks:
+            self.sink = (ident, 0)
+            if listens and follows and self.rx[ident] is None:     # fed, so it can follow (U15)
+                self.rx[ident] = "board"
+        elif verb == "connect" and side == "in" and listens and \
+                (self.rx[ident] is None or "take" in w[4:]):
+            self.rx[ident] = "board"
+        elif verb == "disconnect" and side == "out" and self.sink == (ident, 0):
+            self.sink = None
+        elif verb == "disconnect" and side == "in" and self.rx[ident] == "board":
+            self.rx[ident] = None
+        else:
+            return False
+        return True
+
+    def report(self):
+        devs = []
+        for ident in self.present:
+            name, talks, listens, follows, fits, _c = self.CATALOG[ident]
+            streams = []
+            for direction, labels, conn in (("out", talks, "board" if self.sink == (ident, 0) else None),
+                                            ("in", listens, self.rx.get(ident))):
+                if labels:
+                    streams.append({"direction": direction, "index": 0, "name": f"{name} stream",
+                                    "channels": labels, "format": "0205021802006000" if fits else "0205022002006000",
+                                    "reason": None if fits else "format", "connected": conn})
+            heard = self.sink is not None and self.sink[0] == ident
+            clock = "board" if follows and self.rx.get(ident) == "board" else ("mismatch" if heard else "own")
+            devs.append({"id": ident, "entity_id": self.eid(ident), "name": name, "state": "ready",
+                         "streams": streams, "clock": clock})
+        sink = None if self.sink is None else {"talker": self.eid(self.sink[0]), "stream": self.sink[1],
+                                               "id": self.sink[0]}
+        return {"version": 1, "board": {"entity_id": self.BOARD, "sink": sink}, "devices": devs}
+
 
 class SimDevices:
     """The simulator's devd: made-up devices, plugged and unplugged by the
     simulator's /<name>/sim/plug and /<name>/sim/unplug "<id>", given ports
     by devd's allocator (devd_pool) on today's pool, as on the board: the
-    computer and the network always there, one USB device at a time on the
-    4 USB-host ports (a second one gets "no room")."""
+    computer always there, one USB device at a time on the 4 USB-host ports
+    (a second one gets "no room"). AVB devices (SimAvb.CATALOG) are listed
+    and connected by devd's own AVB code (devd.Devd), on SimAvb's made-up
+    network: one talker heard at a time on ports 13-20, every fed listener
+    on the same 13-20 out."""
 
-    FIXED = (("computer", "usbDevice", "Computer (USB)", 8, 8), ("network", "avb", "Network (AVB)", 8, 8))
+    FIXED = (("computer", "usbDevice", "Computer (USB)", 8, 8),)
     CATALOG = {
         "sim:interface": ("Sim USB Interface", [f"Input {i}" for i in range(1, 5)],
                           [f"Output {i}" for i in range(1, 5)]),
@@ -332,39 +515,62 @@ class SimDevices:
                     [f"Line {i}" for i in range(1, 21)]),
         "sim:mic": ("Sim USB Mic", ["Mic"], []),
         "sim:unsupported": ("Sim MIDI Keyboard", [], []),
+        **{k: None for k in SimAvb.CATALOG},
     }
+    DEFAULT = ("sim:mac", "sim:interface")
 
-    def __init__(self, plugged=("sim:interface",)):
-        import devd_pool            # here: the board's server never needs it
-        self.pool = devd_pool.Pool(devd_pool.TODAY)
-        for ident, kind, _name, n_in, n_out in self.FIXED:
-            self.pool.arrive(ident, kind, n_in, n_out)
-        self.plugged = []           # in plug order
+    def __init__(self, plugged=DEFAULT):
+        import devd                 # here: the board's server never needs it
+        import devd_pool
+        self.avb = SimAvb()
+        self.devd = devd.Devd(fs=None, segments=devd_pool.TODAY, run_dir=None, strings_for=None,
+                              unit=lambda *a, **k: None, avb_read=self.avb.report,
+                              avb_send=self._avb_send)
+        self.pool = self.devd.pool
+        self.plugged = []           # USB devices, in plug order
         self.used = set()
         self.version = 0
         self.read_version = -1
         for ident in plugged:
             self.plug(ident)
 
+    def _avb_send(self, text):
+        if self.avb.command(text):
+            self.version += 1
+
+    def _avb_look(self):
+        """What devd does at each look: the report again, the automatic connects."""
+        self.devd.avb = self.avb.report()
+        self.devd._avb_connects()
+        self.devd.avb = self.avb.report()
+
     def plug(self, ident):
         """-> None, or the reason it can't be plugged."""
         if ident not in self.CATALOG:
             return f"no simulated device {ident!r} (there are {', '.join(sorted(self.CATALOG))})"
-        if ident in self.plugged:
+        if ident in self.plugged or ident in self.avb.present:
             return f"{ident} is plugged in"
-        self.plugged.append(ident)
-        _name, ins, outs = self.CATALOG[ident]
-        if ins or outs:
-            self.pool.arrive(ident, "usbHost", len(ins), len(outs))
+        if ident in SimAvb.CATALOG:
+            self.avb.plug(ident)
+            self._avb_look()
+        else:
+            self.plugged.append(ident)
+            _name, ins, outs = self.CATALOG[ident]
+            if ins or outs:
+                self.pool.arrive(ident, "usbHost", len(ins), len(outs))
         self.version += 1
         return None
 
     def unplug(self, ident):
-        if ident not in self.plugged:
+        if ident in self.avb.present:
+            self.avb.unplug(ident)
+            self._avb_look()
+        elif ident in self.plugged:
+            self.plugged.remove(ident)
+            self.pool.leave(ident)
+            self.pool.grow(lambda i: i in self.used)
+        else:
             return f"{ident} isn't plugged in"
-        self.plugged.remove(ident)
-        self.pool.leave(ident)
-        self.pool.grow(lambda i: i in self.used)
         self.version += 1
         return None
 
@@ -385,6 +591,8 @@ class SimDevices:
                         "clock": "board", "room": "ok",
                         "inputs": [{"label": str(i + 1), "port": a.port("in", i)} for i in range(n_in)],
                         "outputs": [{"label": str(i + 1), "port": a.port("out", i)} for i in range(n_out)]})
+        self.devd.avb = self.avb.report()
+        out += self.devd.avb_devices()
         for ident in self.plugged:
             name, ins, outs = self.CATALOG[ident]
             if not (ins or outs):
@@ -398,9 +606,18 @@ class SimDevices:
         return {"version": REPORT_VERSION, "devices": out}
 
     def in_use(self, ids):
-        self.used = set(ids)
+        self.devd.command(" ".join(["in-use"] + list(ids)))
+        self.used = set(self.devd.in_use)
         if self.pool.grow(lambda i: i in self.used):
             self.version += 1
+        self._avb_look()
 
     def forget(self, ident):
         self.pool.forget(ident)
+
+    def connect(self, verb, ident, side, stream, take=False):
+        """device/connect | disconnect, through devd's own checks. -> None
+        (done, or nothing to do) or devd's reason."""
+        self.devd.avb = self.avb.report()
+        answer = self.devd.command(f"{verb} {ident} {side} {stream}" + (" take" if take else ""))
+        return None if answer.endswith(": asked") else answer.split(": ", 1)[-1]

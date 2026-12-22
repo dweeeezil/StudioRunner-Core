@@ -46,7 +46,7 @@ class Case(unittest.TestCase):
             return json.load(f)
 
     def dev(self, ident):
-        return next(d for d in self.report()["devices"] if d["id"] == ident)
+        return next((d for d in self.report()["devices"] if d["id"] == ident), None)
 
     def env(self, inst):
         with open(os.path.join(self.run, "usbhost", f"{inst}.env")) as f:
@@ -67,7 +67,7 @@ class TheBench(Case):
         self.assertTrue(self.d.reconcile())
         devs = self.report()["devices"]
         self.assertEqual([(d["id"], d["name"], d["state"]) for d in devs],
-                         [("computer", "Computer (USB)", "connected"), ("network", "Network (AVB)", "connected"),
+                         [("computer", "Computer (USB)", "connected"),
                           (BIG, "Scarlett 18i20 USB", "connected"), (M2, "M2", "connected")])
         big, m2 = self.dev(BIG), self.dev(M2)
         self.assertEqual((big["room"], m2["room"]), ("short", "none"))
@@ -77,7 +77,7 @@ class TheBench(Case):
         self.assertEqual([c["port"] for c in m2["outputs"]], [None, None])
         self.assertEqual([c["label"] for c in m2["inputs"]], ["In 1", "In 2"])
         self.assertEqual([c["port"] for c in self.dev("computer")["inputs"]], list(range(5, 13)))
-        self.assertEqual([c["port"] for c in self.dev("network")["outputs"]], list(range(13, 21)))
+        self.assertIsNone(self.dev("network"))          # D2: the board's AVB streams, not a device
         self.assertNotIn("rate", big)
 
     def test_one_bridge_for_the_device_with_ports(self):
@@ -103,7 +103,7 @@ class TheBench(Case):
         self.assertFalse(os.path.exists(os.path.join(self.run, "usbhost", "1-1.2.env")))
         self.assertEqual(self.env("1-1.1"), "USBHOST_ARGS=-c 4 -l hw:FPGAmixerLink3 -i 2 -f S32_LE -r 48000 -I 2 "
                                             "-o 2 -F S32_LE -R 48000 -O 2\n")
-        self.assertEqual([d["id"] for d in self.report()["devices"]], ["computer", "network", M2])
+        self.assertEqual([d["id"] for d in self.report()["devices"]], ["computer", M2])
         self.assertEqual(self.dev(M2)["room"], "ok")
         self.units.clear()
         self.plug(BIG_LINK, target)                                  # back: the M2 keeps the ports
@@ -185,9 +185,9 @@ class Ports(Case):
         add_card(fs, 1, "1-1.2", serial="B", streams=st)
         d = self.make(segments=P.D3, fs=fs)                         # 192 - 8 - 8 = 176 for the two
         d.reconcile()
-        rooms = lambda: [(x["id"], x["room"]) for x in self.report()["devices"][2:]]   # noqa: E731
+        rooms = lambda: [(x["id"], x["room"]) for x in self.report()["devices"][1:]]   # noqa: E731
         self.assertEqual(rooms(), [("usb:abcd:0001:A", "ok"), ("usb:abcd:0001:B", "short")])
-        self.assertEqual(d.command("in-use usb:abcd:0001:B"), "in use: 1")
+        self.assertEqual(d.command("in-use usb:abcd:0001:B"), "in use: 1, AVB streams 0")
         fs.links.pop("/sys/class/sound/card0/device")
         d.reconcile()
         self.assertEqual(rooms(), [("usb:abcd:0001:B", "short")])   # routed: doesn't grow
@@ -243,7 +243,7 @@ class Commands(Case):
         self.assertEqual(self.d.command(""), "empty")
         self.assertEqual(self.d.command("reboot now"), "unknown: reboot")
         self.assertEqual(self.d.command("forget"), "unknown: forget")
-        self.assertEqual(self.d.command("in-use a b"), "in use: 2")
+        self.assertEqual(self.d.command("in-use a b"), "in use: 2, AVB streams 0")
         self.assertEqual(self.d.in_use, {"a", "b"})
 
 
@@ -286,7 +286,7 @@ class TheServiceLoop(unittest.TestCase):
                 time.sleep(0.1)
             with open(report) as f:
                 ids = [x["id"] for x in json.load(f)["devices"]]
-            self.assertEqual(ids[:2], ["computer", "network"])
+            self.assertEqual(ids[:1], ["computer"])
             s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
             s.sendto(b"in-use usb:x", os.path.join(d, "devd.sock"))
             s.sendto(b"forget usb:gone", os.path.join(d, "devd.sock"))

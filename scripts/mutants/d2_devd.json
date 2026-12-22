@@ -1,0 +1,128 @@
+[
+ {
+  "name": "sink handed over while in use",
+  "file": "tools/devd.py",
+  "old": "                if sink_given or self._sink_in_use():",
+  "new": "                if sink_given:"
+ },
+ {
+  "name": "two talkers asked at once",
+  "file": "tools/devd.py",
+  "old": "                if sink_given or self._sink_in_use():",
+  "new": "                if self._sink_in_use():"
+ },
+ {
+  "name": "busy listener taken",
+  "file": "tools/devd.py",
+  "old": "            elif s.get(\"connected\") is not None:\n                continue",
+  "new": "            elif False:\n                continue"
+ },
+ {
+  "name": "format refusal ignored",
+  "file": "tools/devd.py",
+  "old": "            if s is None or s.get(\"reason\") or s.get(\"connected\") == \"board\":\n                continue",
+  "new": "            if s is None or s.get(\"connected\") == \"board\":\n                continue"
+ },
+ {
+  "name": "asked on every look",
+  "file": "tools/devd.py",
+  "old": "            if now - self.asked.get(key, -CONNECT_RETRY_S) < CONNECT_RETRY_S:",
+  "new": "            if False:"
+ },
+ {
+  "name": "ports whatever the connection",
+  "file": "tools/devd.py",
+  "old": "                                            \"port\": a.port(direction, i) if mine else None})",
+  "new": "                                            \"port\": a.port(direction, i)})"
+ },
+ {
+  "name": "always connected",
+  "file": "tools/devd.py",
+  "old": "            dev.update(state=\"connected\" if connected else \"available\", supported=True,",
+  "new": "            dev.update(state=\"connected\", supported=True,"
+ },
+ {
+  "name": "room always ok",
+  "file": "tools/devd.py",
+  "old": "                       room=\"none\" if talks and sink_elsewhere and not connected else \"ok\")",
+  "new": "                       room=\"ok\")"
+ },
+ {
+  "name": "unreadable listed as usable",
+  "file": "tools/devd.py",
+  "old": "            if d.get(\"state\") == \"unreadable\":\n                out.append({**dev, \"state\": \"available\", \"supported\": False,",
+  "new": "            if False:\n                out.append({**dev, \"state\": \"available\", \"supported\": False,"
+ },
+ {
+  "name": "sides swapped",
+  "file": "tools/devd.py",
+  "old": "AVB_SIDE = {\"input\": \"out\", \"output\": \"in\"}",
+  "new": "AVB_SIDE = {\"input\": \"in\", \"output\": \"out\"}"
+ },
+ {
+  "name": "stream tokens not read",
+  "file": "tools/devd.py",
+  "old": "            self.routed = streams",
+  "new": "            self.routed = set()"
+ },
+ {
+  "name": "stream tokens kept as device ids",
+  "file": "tools/devd.py",
+  "old": "            self.in_use = {(stream_token(w) or (w,))[0] for w in words[1:]}",
+  "new": "            self.in_use = set(words[1:])"
+ },
+ {
+  "name": "take ignored",
+  "file": "tools/devd.py",
+  "old": "        self.avb_send(f\"{words[0]} {ident} {AVB_SIDE[side]} {k}\" + (\" take\" if take else \"\"))",
+  "new": "        self.avb_send(f\"{words[0]} {ident} {AVB_SIDE[side]} {k}\")"
+ },
+ {
+  "name": "sink in use not refused",
+  "file": "tools/devd.py",
+  "old": "            if side == \"input\" and not take and self._sink_in_use() and s.get(\"connected\") != \"board\":",
+  "new": "            if False:"
+ },
+ {
+  "name": "format not refused on request",
+  "file": "tools/devd.py",
+  "old": "            if s.get(\"reason\"):\n                return f\"{what}: {s['reason']}\"",
+  "new": "            if False:\n                return f\"{what}: {s['reason']}\""
+ },
+ {
+  "name": "disconnect anything",
+  "file": "tools/devd.py",
+  "old": "        elif s.get(\"connected\") != \"board\":\n            return f\"{what}: not connected\"",
+  "new": "        elif False:\n            return f\"{what}: not connected\""
+ },
+ {
+  "name": "network still listed",
+  "file": "tools/devd.py",
+  "old": "        out += self.avb_devices()",
+  "new": "        out += self.avb_devices() + [{\"id\": \"network\", \"kind\": \"avb\", \"name\": \"Network (AVB)\", \"state\": \"connected\", \"supported\": True, \"inputs\": [], \"outputs\": []}]"
+ },
+ {
+  "name": "devd never told",
+  "file": "tools/avb_entityd.py",
+  "old": "                tell_devd()",
+  "new": "                pass"
+ },
+ {
+  "name": "a user's disconnect doesn't hold",
+  "file": "tools/devd.py",
+  "old": " or key in self.held:",
+  "new": ":"
+ },
+ {
+  "name": "connect doesn't end the hold",
+  "file": "tools/devd.py",
+  "old": "            self.held.discard((ident, side, k))",
+  "new": "            pass"
+ },
+ {
+  "name": "unrouting doesn't end the hold",
+  "file": "tools/devd.py",
+  "old": "            self.held &= streams ",
+  "new": "            pass "
+ }
+]

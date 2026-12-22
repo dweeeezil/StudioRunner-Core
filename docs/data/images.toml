@@ -303,7 +303,7 @@ purpose = "EQ pool, fixed"
 [[image]]
 name = "tc1-timecode-20261119"
 date = 2026-11-19
-state = "on-board"
+state = "fallback"
 md5 = "8d1140124cac8901489171b521d96996"
 doc = "docs/timecode_proposal_2026-11-18.md"
 purpose = "Timecode readout (with everything before it)"
@@ -315,3 +315,19 @@ state = "not-flashed"
 md5 = "24a56cf57d64dbc32d6e37b6c69df981"
 doc = "docs/avb_engine_proposal_2026-12-21.md"
 purpose = "The AVB engine in place of the bridge, packets spaced by the network chip (tc1's FPGA design and server)"
+
+[[image]]
+name = "d1-devices-20261221"
+date = 2026-12-21
+state = "on-board"
+md5 = "a2c27ff537529044a3bf847ee3edba55"
+doc = "docs/discovery_proposal_2026-12-15.md"
+purpose = "D1: device discovery in software (devd, the generic USB host bridge, routing by device, channel colours), on e3's boot files"
+
+[[image]]
+name = "d2-avb-20261222"
+date = 2026-12-22
+state = "not-flashed"
+md5 = "ecfa2f31c1c5d9039e7a43b9175d67ad"
+doc = "docs/discovery_proposal_2026-12-15.md"
+purpose = "D2: the board as AVDECC controller (AVB devices by name, automatic connects, device/connect), on d1's boot files and kernel"

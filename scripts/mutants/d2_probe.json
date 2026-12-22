@@ -1,0 +1,50 @@
+[
+ {
+  "name": "in progress taken as the answer",
+  "file": "tools/avdecc_probe.py",
+  "old": "            while r is not None and r[\"status\"] == AEM_IN_PROGRESS:",
+  "new": "            while False:"
+ },
+ {
+  "name": "clusters and maps not followed",
+  "file": "tools/avdecc_probe.py",
+  "old": "                for i in range(bc, bc + nc):\n                    self.read(M.AUDIO_CLUSTER, i)",
+  "new": "                for i in range(0):\n                    self.read(M.AUDIO_CLUSTER, i)"
+ },
+ {
+  "name": "strings not followed",
+  "file": "tools/avdecc_probe.py",
+  "old": "                for i in range(bs, bs + ns):\n                    self.read(M.STRINGS, i)",
+  "new": "                for i in range(0):\n                    self.read(M.STRINGS, i)"
+ },
+ {
+  "name": "clock sources not followed",
+  "file": "tools/avdecc_probe.py",
+  "old": "                        self.read(M.CLOCK_SOURCE, struct.unpack_from(\">H\", d, off + 2 * i)[0])",
+  "new": "                        pass"
+ },
+ {
+  "name": "stream ports not followed",
+  "file": "tools/avdecc_probe.py",
+  "old": "                    for i in range(base, base + n):\n                        self.read(ptype, i)",
+  "new": "                    for i in range(0):\n                        self.read(ptype, i)"
+ },
+ {
+  "name": "no retry or timeout: an unanswered read stops the dump",
+  "file": "tools/avdecc_probe.py",
+  "old": "            except SystemExit:\n                continue",
+  "new": "            except SystemExit:\n                raise"
+ },
+ {
+  "name": "a failed read stored as answered",
+  "file": "tools/avdecc_probe.py",
+  "old": "            self.descriptors[key] = {\"status\": None}\n            return None",
+  "new": "            self.descriptors[key] = {\"status\": 0}\n            return None"
+ },
+ {
+  "name": "stream states not asked",
+  "file": "tools/avdecc_probe.py",
+  "old": "            if dtype == M.STREAM_INPUT:\n                name, kw",
+  "new": "            if False:\n                name, kw"
+ }
+]

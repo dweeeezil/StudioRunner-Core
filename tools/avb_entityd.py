@@ -18,6 +18,12 @@ of 8 channels, and gives the streams a controller asks for to the engine
              it the engine's stream table, which it notices by itself. The
              talker's stream ID and destination MAC are the static ones in
              /etc/fpgamixer/avb.conf [tx].
+    control  D2: the board's AVDECC controller (avdecc_controller.py) runs
+             here, beside the entity, through Host's loopback: it finds and
+             reads the other entities and connects their streams when asked
+             on /run/fpgamixer/avb.sock ("connect <id> out|in <stream>
+             [take]", "disconnect <id> out|in <stream>"); what it knows goes
+             to /run/fpgamixer/avb-devices.json, for devd.
     sending  the engine sends nothing after boot until ptp4l follows the
              network's clock (or has been its master for a while): the Mac
              didn't recover from timestamps of a wrong clock (hardening,
@@ -33,6 +39,7 @@ Design: docs/phase10_status_2026-09-29.md.
 import argparse
 import configparser
 import ctypes
+import json
 import os
 import select
 import socket
@@ -44,6 +51,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import avb_net                                   # noqa: E402
+import avdecc_controller as C                    # noqa: E402
 import avdecc_model as M                         # noqa: E402
 import avdecc_pdu as P                           # noqa: E402
 import msrp                                      # noqa: E402
@@ -58,6 +66,10 @@ PACKET_MR_MULTICAST = 0
 PACKET_OUTGOING = 4
 SO_ATTACH_FILTER = 26
 TALKER_LATENCY_NS = 125000       # our MSRP AccumulatedLatency contribution
+AVB_DEVICES = "/run/fpgamixer/avb-devices.json"
+AVB_SOCK = "/run/fpgamixer/avb.sock"
+DEVD_SOCK = "/run/fpgamixer/devd.sock"       # told "avb" after each report
+REPORT_SETTLE_S = 0.2            # several changes at once: one write
 
 
 def log(msg):
@@ -152,6 +164,112 @@ class GptpPoller(threading.Thread):
 
 # ------------------------------------------------------------------- main
 
+def command(ctl, line, now):
+    """One line from avb.sock -> an answer for the log. Results show in the
+    report; the requester doesn't wait."""
+    w = line.split()
+    try:
+        if len(w) in (4, 5) and w[0] == "connect" and w[2] in (C.OUT, C.IN) and \
+                (len(w) == 4 or w[4] == "take"):
+            ident, direction, index = w[1], w[2], int(w[3])
+            why = ctl.connect(ident, direction, index, now, take=len(w) == 5,
+                              done=lambda r: log(f"avb_entityd: {line}: {r or 'done'}"))
+        elif len(w) == 4 and w[0] == "disconnect" and w[2] in (C.OUT, C.IN):
+            why = ctl.disconnect(w[1], w[2], int(w[3]), now,
+                                 done=lambda r: log(f"avb_entityd: {line}: {r or 'done'}"))
+        else:
+            return f"{line!r}: not a command"
+    except ValueError:
+        return f"{line!r}: not a command"
+    return f"{line}: {why}" if why else f"{line}: started"
+
+
+def tell_devd(path=None):
+    """'avb' to fpgamixer-devd: the report changed. devd also reads it every
+    few seconds, so one that isn't delivered (devd not running) is no loss."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.setblocking(False)
+            s.sendto(b"avb", path or DEVD_SOCK)
+    except (OSError, AttributeError):          # AttributeError: no AF_UNIX (tests on Windows)
+        pass
+
+
+def write_report(report, path=None):
+    """Atomically: devd may read it at any moment."""
+    path = path or AVB_DEVICES
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(report, f, indent=1)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+class Host:
+    """The board's entity and its controller (D2) on one interface. A frame
+    received goes to both. A frame one of them sends goes out on the wire,
+    and also to the other if it would receive it as a separate machine
+    (multicast, or to the board's own MAC): the board doesn't hear its own
+    frames (PACKET_OUTGOING). No sockets: `wire(dst, pdu)` sends."""
+
+    LOOP_LIMIT = 1000                # frames handed over per call, at most
+
+    def __init__(self, mac, wire, log=log):
+        self.mac, self.wire, self.log = bytes(mac), wire, log
+        self.entity = self.controller = None
+        self.queue = []
+
+    def _local(self, dst):
+        return bytes(dst) in (P.ADP_ACMP_MAC, self.mac)
+
+    def _out(self, dst, pdu):
+        if bytes(dst) != self.mac:                 # to the board itself: not for the wire
+            self.wire(dst, pdu)
+
+    def entity_send(self, dst, pdu):
+        self._out(dst, pdu)
+        if self._local(dst) and self.controller is not None:
+            self.queue.append((self.controller, pdu))
+
+    def controller_send(self, dst, pdu):
+        self._out(dst, pdu)
+        if self._local(dst) and self.entity is not None:
+            self.queue.append((self.entity, pdu))
+
+    def _call(self, part, fn, *args):
+        """The entity's faults go to the caller, as before D2. The
+        controller's are logged and go no further: it must never take the
+        entity (and the Mac's audio) down with it."""
+        if part is not self.controller:
+            return fn(*args)
+        try:
+            fn(*args)
+        except Exception as e:                     # noqa: BLE001
+            self.log(f"avb_entityd: controller fault, ignored: {e!r}")
+
+    def receive(self, src, pdu, now):
+        for part in (self.entity, self.controller):
+            if part is not None:
+                self._call(part, part.handle, src, pdu, now)
+        self.drain(now)
+
+    def tick(self, now):
+        for part in (self.entity, self.controller):
+            if part is not None:
+                self._call(part, part.tick, now)
+        self.drain(now)
+
+    def drain(self, now):
+        n = 0
+        while self.queue and n < self.LOOP_LIMIT:
+            part, pdu = self.queue.pop(0)
+            self._call(part, part.handle, self.mac, pdu, now)
+            n += 1
+        if self.queue:
+            self.log(f"avb_entityd: {len(self.queue)} looped frames dropped (a loop?)")
+            self.queue.clear()
+
+
 class Daemon:
     def __init__(self, cfg_path, verbose=False):
         self.cfg_path = cfg_path
@@ -173,11 +291,16 @@ class Daemon:
         self.model.current_format = {M.STREAM_INPUT: fmt, M.STREAM_OUTPUT: fmt}
         tx_sid = int(self.cfg["tx_streamid"].replace(":", ""), 16)
         tx_dest = bytes.fromhex(self.cfg["tx_addr"].replace(":", ""))
-        self.entity = Entity(self.model, tx_stream_id=tx_sid, tx_dest_mac=tx_dest,
-                             vlan_id=self.cfg["vlan_id"], send=self.send_avtp,
+        self.host = Host(self.mac, self.send_avtp)
+        self.entity = self.host.entity = Entity(
+                             self.model, tx_stream_id=tx_sid, tx_dest_mac=tx_dest,
+                             vlan_id=self.cfg["vlan_id"], send=self.host.entity_send,
                              on_listener=self.on_listener, on_format=self.on_format,
                              on_transit=self.on_transit,
                              max_transit_ns=self.cfg["mtt_us"] * 1000, log=log)
+        self.controller = self.host.controller = C.Controller(
+            eid, send=self.host.controller_send, on_change=self.devices_changed, log=log)
+        self.report_at = None
         self.decl = msrp.Declarer(vlan_id=self.cfg["vlan_id"], log=log)
         self.tx_sid, self.tx_dest = tx_sid, tx_dest
         self.update_talker_decl()
@@ -200,6 +323,32 @@ class Daemon:
     # ----- outputs
     def send_avtp(self, dst, pdu):
         self.avtp.send(P.eth_frame(dst, self.mac, pdu))
+
+    def devices_changed(self):
+        """From inside the controller, whose `now` is the time of the frame
+        or tick it is handling."""
+        if self.report_at is None:
+            self.report_at = self.controller.now + REPORT_SETTLE_S
+
+    def open_command_socket(self):
+        try:
+            os.remove(AVB_SOCK)
+        except FileNotFoundError:
+            pass
+        os.makedirs(os.path.dirname(AVB_SOCK), exist_ok=True)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        s.bind(AVB_SOCK)
+        os.chmod(AVB_SOCK, 0o660)
+        s.setblocking(False)
+        return s
+
+    def commands(self, now):
+        while True:
+            try:
+                data = self.cmd_s.recv(512)
+            except BlockingIOError:
+                return
+            log(f"avb_entityd: {command(self.controller, data.decode('utf-8', 'replace').strip(), now)}")
 
     def update_talker_decl(self):
         fmt = M.decode_aaf_format(self.model.current_format[M.STREAM_OUTPUT])[0]
@@ -277,6 +426,8 @@ class Daemon:
                                 bpf=AVTP_CONTROL_ONLY)
         self.msrp_s = open_socket(self.ifname, msrp.MSRP_ETHERTYPE, [msrp.MSRP_MAC])
         self.mvrp_s = open_socket(self.ifname, msrp.MVRP_ETHERTYPE, [msrp.MVRP_MAC])
+        self.cmd_s = self.open_command_socket()
+        write_report(self.controller.report())          # nothing found yet, but there
         # A fresh start: no binding survives a restart (the controller reconnects)
         avb_net.write_runtime(rx={}, path=avb_net.RUNTIME)
         self.gptp.start()
@@ -286,10 +437,14 @@ class Daemon:
             f"{self.tx_sid:016x} -> {P.mac_str(self.tx_dest)}, vlan {self.cfg['vlan_id']}")
         try:
             while True:
-                r, _, _ = select.select([self.avtp, self.msrp_s, self.mvrp_s], [], [], 0.1)
+                r, _, _ = select.select([self.avtp, self.msrp_s, self.mvrp_s, self.cmd_s],
+                                        [], [], 0.1)
                 now = time.monotonic()
                 for s in r:
-                    self.receive(s, now)
+                    if s is self.cmd_s:
+                        self.commands(now)
+                    else:
+                        self.receive(s, now)
                 self.housekeeping(now)
         except KeyboardInterrupt:
             pass
@@ -312,7 +467,7 @@ class Daemon:
                     if self.verbose:
                         log(f"rx {P.mac_str(src)} subtype {payload[0]:#x} "
                             f"type {payload[1] & 0x0F}")
-                    self.entity.handle(src, payload, now)
+                    self.host.receive(src, payload, now)
                 elif s is self.msrp_s and etype == msrp.MSRP_ETHERTYPE:
                     if self.decl.handle_msrp(payload, now):
                         self.send_mrp(now)
@@ -326,7 +481,14 @@ class Daemon:
                                      msrp.MVRP_ETHERTYPE))
 
     def housekeeping(self, now):
-        self.entity.tick(now)
+        self.host.tick(now)
+        if self.report_at is not None and now >= self.report_at:
+            self.report_at = None
+            try:
+                write_report(self.controller.report())
+                tell_devd()
+            except OSError as e:
+                log(f"avb_entityd: {AVB_DEVICES} not written: {e}")
         self.decl.expire(now)
         if self.entity.binding:
             self.entity.msrp_acc_latency = self.decl.talker_latency(

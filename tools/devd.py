@@ -10,10 +10,23 @@ audio device (devd_scan; nothing here knows a vendor or a model, U10).
              RESCAN_S as a safety net
     devices  every USB sound card (devd_scan), "Computer (USB)" (the gadget:
              connected while a computer has configured the board's USB
-             device port) and "Network (AVB)" (the board's own stream each
-             way, until D2 names what is connected)
+             device port) and every AVB entity the board's controller found
+             (D2: avb_entityd's /run/fpgamixer/avb-devices.json, sec. 14.4)
     ports    devd_pool: today's three segments; stream 0 of each USB device
-             (a bridge per further stream comes with D5)
+             (a bridge per further stream comes with D5). The network
+             segment belongs to the board's own AVB streams (the pool user
+             "network", not listed): the sink's ports in, the source's out.
+             A device's AVB channels have the ports of the board stream
+             they are connected to: one talker's at a time, every listener
+             of the board's talker the same ones (DQ1)
+    connects AVB streams (sec. 14.4): a routed talker stream gets the board's
+             sink if it is free or its talker has no routed channels (DQ2;
+             the controller disconnects the old one first); a routed
+             listener stream gets the board's talker unless another talker
+             has it (that takes `connect ... take`). Nothing else is ever
+             disconnected. Asked again after CONNECT_RETRY_S if it didn't
+             happen. A stream the user disconnected (`disconnect`) is left
+             alone until they connect it, or it is unrouted and routed again
     bridges  fpgamixer-usbhost-bridge@<hub port>.service per USB device with
              ports, its arguments in /run/fpgamixer/usbhost/<hub port>.env;
              started, restarted when its card number or ports change,
@@ -26,7 +39,13 @@ audio device (devd_scan; nothing here knows a vendor or a model, U10).
     hears    /run/fpgamixer/devd.sock (datagrams, from the server):
                forget <id>          drop a missing device's ports
                in-use <id> <id> ... the devices with routed channels (the
-                                    whole set each time): they don't grow
+                                    whole set each time): they don't grow.
+                                    An AVB stream with routed channels is
+                                    <id>@input:<k> or <id>@output:<k>
+               connect <id> input|output <k> [take]
+               disconnect <id> input|output <k>
+                                    to the controller (avb.sock), checked
+               avb                  avb_entityd: its report changed
 
 Runs as root (usbfs, systemctl). devd.py [--state FILE] [--run DIR] [--no-units] [-v]
 """
@@ -53,9 +72,15 @@ NETLINK_KOBJECT_UEVENT = 15
 EVENT_SUBSYSTEMS = (b"SUBSYSTEM=sound", b"SUBSYSTEM=usb", b"SUBSYSTEM=udc")
 
 # The board's own devices: (id, kind, name, inputs, outputs). Today's links:
-# the computer 8 / 8 (16 / 8 comes with D3), the network one stream each way.
+# the computer 8 / 8 (16 / 8 comes with D3).
 COMPUTER = ("computer", "usbDevice", "Computer (USB)", 8, 8)
-NETWORK = ("network", "avb", "Network (AVB)", 8, 8)
+# The board's AVB streams, one each way (D2): a pool user, not a device.
+BOARD_AVB = ("network", "avb", 8, 8)
+AVB_REPORT = "avb-devices.json"
+AVB_SOCK = "avb.sock"
+CONNECT_RETRY_S = 10.0
+# The mixer's side -> the controller's (the device's own side)
+AVB_SIDE = {"input": "out", "output": "in"}
 
 
 def log(msg):
@@ -76,6 +101,37 @@ def systemctl(*args, wait=False):
     """Without waiting for the unit (devd keeps answering events), unless wait."""
     subprocess.run(["systemctl", *([] if wait else ["--no-block"]), *args], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def read_avb(path):
+    """avb_entityd's report, or None (not there, unreadable, another version)."""
+    try:
+        with open(path) as f:
+            r = json.load(f)
+        return r if isinstance(r, dict) and r.get("version") == 1 else None
+    except (OSError, ValueError):
+        return None
+
+
+def datagram_sender(path):
+    def send(text):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                s.sendto(text.encode(), path)
+            return True
+        except OSError as e:
+            log(f"could not tell avb_entityd {text!r} ({e})")
+            return False
+    return send
+
+
+def stream_token(token):
+    """'<id>@input:<k>' -> (id, 'input', k); anything else -> None."""
+    ident, at, rest = token.rpartition("@")
+    side, colon, k = rest.partition(":")
+    if at and colon and side in AVB_SIDE and k.isdigit() and ident:
+        return ident, side, int(k)
+    return None
 
 
 def bridge_args(card, alloc, seg):
@@ -102,7 +158,8 @@ class Devd:
     reconcile() after any event; command() for the server's datagrams."""
 
     def __init__(self, fs=None, segments=devd_pool.TODAY, state=None, run_dir=RUN_DIR,
-                 strings_for=devd_scan.usb_strings, unit=systemctl, save=None):
+                 strings_for=devd_scan.usb_strings, unit=systemctl, save=None,
+                 avb_read=None, avb_send=None, clock=time.monotonic):
         state = state or {}
         self.fs = fs
         self.pool = devd_pool.Pool(segments, state.get("blocks"))
@@ -112,11 +169,18 @@ class Devd:
         self.unit = unit
         self.save = save or (lambda st: None)
         self.in_use = set()
+        self.routed = set()      # (id, 'input'|'output', stream): AVB streams with routed channels
+        self.avb_read = avb_read or (lambda: read_avb(os.path.join(run_dir, AVB_REPORT)))
+        self.avb_send = avb_send or datagram_sender(os.path.join(run_dir, AVB_SOCK))
+        self.clock = clock
+        self.avb = None          # the controller's last report
+        self.asked = {}          # (id, side, stream) -> when its connect was asked for
+        self.held = set()        # (id, side, stream): disconnected by the user, not connected again
         self.cards = {}          # id -> devd_scan.Card, present now
         self.bridges = {}        # unit instance -> its arguments, running
         self.report = None
-        for ident, kind, _name, n_in, n_out in (COMPUTER, NETWORK):
-            self.pool.arrive(ident, kind, n_in, n_out)
+        self.pool.arrive(*COMPUTER[:2], *COMPUTER[3:])
+        self.pool.arrive(*BOARD_AVB)
 
     # ----- channel names: read once per device -----
 
@@ -154,7 +218,53 @@ class Devd:
         for ident in self.pool.grow(lambda i: i in self.in_use):
             log(f"{ident} grew: {self._ports(self.pool.present[ident])}")
         self._bridges()
+        self.avb = self.avb_read()
+        self._avb_connects()
         return self._write()
+
+    # ----- AVB streams -----
+
+    def _avb_devices(self):
+        return {d["id"]: d for d in (self.avb or {}).get("devices", [])
+                if isinstance(d, dict) and isinstance(d.get("id"), str)}
+
+    def _sink(self):
+        s = ((self.avb or {}).get("board") or {}).get("sink")
+        return (s["id"], int(s["stream"])) if isinstance(s, dict) and "id" in s else None
+
+    @staticmethod
+    def _stream(dev, side, k):
+        """The controller's stream of dev for the mixer's side ('input' is
+        its talker), or None."""
+        for s in dev.get("streams", []) if dev else []:
+            if s.get("direction") == AVB_SIDE[side] and s.get("index") == k:
+                return s
+        return None
+
+    def _sink_in_use(self):
+        sink = self._sink()
+        return sink is not None and (sink[0], "input", sink[1]) in self.routed
+
+    def _avb_connects(self):
+        devs, now = self._avb_devices(), self.clock()
+        sink_given = False
+        for key in sorted(self.routed):
+            ident, side, k = key
+            dev = devs.get(ident)
+            s = self._stream(dev, side, k)          # None too while it is being read
+            if s is None or s.get("reason") or s.get("connected") == "board" or key in self.held:
+                continue
+            if side == "input":
+                if sink_given or self._sink_in_use():
+                    continue                         # DQ2: the sink's talker is in use
+                sink_given = True
+            elif s.get("connected") is not None:
+                continue                             # busy: only `connect ... take` takes it
+            if now - self.asked.get(key, -CONNECT_RETRY_S) < CONNECT_RETRY_S:
+                continue
+            self.asked[key] = now
+            log(f"connecting {ident} {side} stream {k} (routed)")
+            self.avb_send(f"connect {ident} {AVB_SIDE[side]} {k}")
 
     @staticmethod
     def _ports(a):
@@ -207,15 +317,50 @@ class Devd:
         return [{"label": lab, "port": alloc.port(direction, i) if (alloc and runs) else None}
                 for i, lab in enumerate(labels)]
 
+    def avb_devices(self):
+        """The controller's devices as devd lists them. Channels have the
+        ports of the board stream they are connected to (None otherwise)."""
+        a = self.pool.present[BOARD_AVB[0]]
+        sink = self._sink()
+        out = []
+        for ident, d in self._avb_devices().items():
+            dev = {"id": ident, "kind": "avb", "name": str(d.get("name", ident)),
+                   "inputs": [], "outputs": [], "streams": []}
+            if d.get("state") == "unreadable":
+                out.append({**dev, "state": "available", "supported": False,
+                            "reason": "doesn't answer the controller"})
+                continue
+            connected = False
+            talks = False
+            for s in d.get("streams", []):
+                side = "input" if s.get("direction") == "out" else "output"
+                mine = s.get("connected") == "board"
+                connected |= mine
+                talks |= side == "input"
+                direction = "in" if side == "input" else "out"
+                for i, lab in enumerate(s.get("channels", [])):
+                    dev[side + "s"].append({"label": str(lab), "stream": s.get("index", 0),
+                                            "port": a.port(direction, i) if mine else None})
+                dev["streams"].append({"direction": side, "index": s.get("index", 0),
+                                       "name": str(s.get("name", "")), "connected": s.get("connected"),
+                                       "reason": s.get("reason")})
+            sink_elsewhere = sink is not None and sink[0] != ident
+            dev.update(state="connected" if connected else "available", supported=True,
+                       clock=d.get("clock", "unknown"),
+                       room="none" if talks and sink_elsewhere and not connected else "ok")
+            out.append(dev)
+        return out
+
     def devices(self):
         out = []
-        for ident, kind, name, n_in, n_out in (COMPUTER, NETWORK):
-            a = self.pool.present[ident]
-            state = "connected" if ident != "computer" or devd_scan.computer_connected(self.fs) else "missing"
-            out.append({"id": ident, "kind": kind, "name": name, "state": state, "supported": True,
-                        "clock": "board", "room": "ok",
-                        "inputs": [{"label": str(i + 1), "port": a.port("in", i)} for i in range(n_in)],
-                        "outputs": [{"label": str(i + 1), "port": a.port("out", i)} for i in range(n_out)]})
+        ident, kind, name, n_in, n_out = COMPUTER
+        a = self.pool.present[ident]
+        out.append({"id": ident, "kind": kind, "name": name, "supported": True,
+                    "state": "connected" if devd_scan.computer_connected(self.fs) else "missing",
+                    "clock": "board", "room": "ok",
+                    "inputs": [{"label": str(i + 1), "port": a.port("in", i)} for i in range(n_in)],
+                    "outputs": [{"label": str(i + 1), "port": a.port("out", i)} for i in range(n_out)]})
+        out += self.avb_devices()
         for ident, c in sorted(self.cards.items(), key=lambda kv: kv[1].number):
             a = self.pool.present.get(ident)
             dev = {"id": ident, "kind": "usbHost", "name": c.name, "state": "connected",
@@ -266,9 +411,43 @@ class Devd:
             self.save(self.state())
             return f"forgot {ident}"
         if words[0] == "in-use":
-            self.in_use = set(words[1:])
-            return f"in use: {len(self.in_use)}"
+            streams = {t for t in map(stream_token, words[1:]) if t}
+            self.in_use = {(stream_token(w) or (w,))[0] for w in words[1:]}
+            self.routed = streams
+            self.held &= streams                   # unrouted: routing it again connects it
+            return f"in use: {len(self.in_use)}, AVB streams {len(streams)}"
+        if words[0] in ("connect", "disconnect"):
+            return self._avb_command(words)
+        if words[0] == "avb":
+            return "avb: report changed"
         return f"unknown: {words[0]}"
+
+    def _avb_command(self, words):
+        """device/connect | disconnect, from the server, to the controller."""
+        take = words[0] == "connect" and len(words) == 5 and words[4] == "take"
+        if len(words) != 4 + take or words[2] not in AVB_SIDE or not words[3].isdigit():
+            return f"{' '.join(words)}: not a command"
+        ident, side, k = words[1], words[2], int(words[3])
+        what = f"{words[0]} {ident} {side} {k}"
+        dev = self._avb_devices().get(ident)
+        s = self._stream(dev, side, k)
+        if dev is None or dev.get("state") != "ready":
+            return f"{what}: not available"
+        if s is None:
+            return f"{what}: no such stream"
+        if words[0] == "connect":
+            if s.get("reason"):
+                return f"{what}: {s['reason']}"
+            if side == "input" and not take and self._sink_in_use() and s.get("connected") != "board":
+                return f"{what}: the board's sink is in use"
+        elif s.get("connected") != "board":
+            return f"{what}: not connected"
+        if words[0] == "connect":
+            self.held.discard((ident, side, k))
+        else:
+            self.held.add((ident, side, k))          # routed or not: stays disconnected
+        self.avb_send(f"{words[0]} {ident} {AVB_SIDE[side]} {k}" + (" take" if take else ""))
+        return f"{what}: asked"
 
 
 # ----- the service -----

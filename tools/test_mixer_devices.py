@@ -15,6 +15,7 @@ import socket
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 import mixer_devices as M
 
@@ -263,9 +264,9 @@ class Simulated(unittest.TestCase):
     def test_the_default_is_todays_board(self):
         sim = M.SimDevices()
         r = sim.report()
-        self.assertEqual(self.ids(sim), ["computer", "network", "sim:interface"])
+        self.assertEqual(self.ids(sim), ["computer", "sim:mac", "sim:interface"])
         ports = {d["id"]: [c["port"] for c in d["inputs"]] for d in r["devices"]}
-        self.assertEqual(ports, {"computer": list(range(5, 13)), "network": list(range(13, 21)),
+        self.assertEqual(ports, {"computer": list(range(5, 13)), "sim:mac": list(range(13, 21)),
                                  "sim:interface": [1, 2, 3, 4]})
         t = M.DeviceTable(log=lambda m: None)
         t.update(r)
@@ -303,6 +304,152 @@ class Simulated(unittest.TestCase):
         sim.unplug("sim:interface")
         sim.forget("sim:interface")
         self.assertNotIn("sim:interface", sim.pool.memory)
+
+
+
+def avb(sim, ident):
+    return next(d for d in sim.report()["devices"] if d["id"] == ident)
+
+
+def ports(d, key):
+    return [c["port"] for c in d[key]]
+
+
+class SimulatedAvb(unittest.TestCase):
+    """The simulator's AVB devices, on devd's own rules (D2, sec. 14.4)."""
+
+    def setUp(self):
+        p = unittest.mock.patch("devd.log", lambda m: None)
+        p.start()
+        self.addCleanup(p.stop)
+        self.sim = M.SimDevices()
+
+    def test_the_mac_comes_connected(self):
+        d = avb(self.sim, "sim:mac")
+        self.assertEqual((d["kind"], d["state"], d["clock"]), ("avb", "connected", "board"))
+        self.assertEqual((ports(d, "inputs"), ports(d, "outputs")), ([*range(13, 21)], [*range(13, 21)]))
+        self.assertEqual([(s["direction"], s["connected"]) for s in d["streams"]],
+                         [("input", "board"), ("output", "board")])
+
+    def test_routing_a_talker_takes_the_sink_and_feeds_it(self):
+        self.sim.plug("sim:avb-interface")
+        self.assertEqual(avb(self.sim, "sim:avb-interface")["state"], "available")
+        self.sim.in_use(["sim:avb-interface", "sim:avb-interface@input:0"])
+        d, mac = avb(self.sim, "sim:avb-interface"), avb(self.sim, "sim:mac")
+        self.assertEqual((d["state"], d["clock"], ports(d, "inputs")), ("connected", "board", [*range(13, 21)]))
+        self.assertEqual(ports(d, "outputs"), [*range(13, 21)])          # fed, to follow (U15)
+        self.assertEqual((ports(mac, "inputs"), ports(mac, "outputs")), ([None] * 8, [*range(13, 21)]))
+
+    def test_a_routed_talker_keeps_the_sink(self):
+        """DQ2: the Mac's channels are routed: the interface waits."""
+        self.sim.plug("sim:avb-interface")
+        self.sim.in_use(["sim:mac@input:0", "sim:avb-interface@input:0"])
+        self.assertEqual(ports(avb(self.sim, "sim:mac"), "inputs"), [*range(13, 21)])
+        self.assertEqual(avb(self.sim, "sim:avb-interface")["room"], "none")
+
+    def test_a_stagebox_heard_is_a_mismatch(self):
+        self.sim.plug("sim:avb-stagebox")
+        self.sim.in_use(["sim:avb-stagebox@input:0"])
+        d = avb(self.sim, "sim:avb-stagebox")
+        self.assertEqual((d["clock"], d["outputs"]), ("mismatch", []))
+
+    def test_a_busy_speaker_needs_take(self):
+        self.sim.plug("sim:avb-busy")
+        self.sim.in_use(["sim:avb-busy@output:0"])
+        self.assertEqual(ports(avb(self.sim, "sim:avb-busy"), "outputs"), [None] * 8)
+        self.assertFalse(self.sim.avb.command("connect sim:avb-busy in 0"))     # as the controller: busy
+        self.assertIsNone(self.sim.connect("connect", "sim:avb-busy", "output", 0, take=True))
+        self.assertEqual(ports(avb(self.sim, "sim:avb-busy"), "outputs"), [*range(13, 21)])
+
+    def test_another_format(self):
+        self.sim.plug("sim:avb-24bit")
+        d = avb(self.sim, "sim:avb-24bit")
+        self.assertEqual({s["reason"] for s in d["streams"]}, {"format"})
+        self.assertEqual(self.sim.connect("connect", "sim:avb-24bit", "input", 0), "format")
+        self.sim.in_use(["sim:avb-24bit@input:0"])
+        self.assertEqual(avb(self.sim, "sim:avb-24bit")["state"], "available")
+
+    def test_connect_disconnect_and_unplug(self):
+        self.sim.plug("sim:avb-speaker")
+        self.assertIsNone(self.sim.connect("connect", "sim:avb-speaker", "output", 0))
+        self.assertEqual(avb(self.sim, "sim:avb-speaker")["outputs"][0], {"label": "Left", "stream": 0, "port": 13})
+        self.assertIsNone(self.sim.connect("disconnect", "sim:avb-speaker", "output", 0))
+        self.assertEqual(avb(self.sim, "sim:avb-speaker")["state"], "available")
+        self.assertEqual(self.sim.connect("disconnect", "sim:avb-speaker", "output", 0), "not connected")
+        self.assertIsNone(self.sim.unplug("sim:mac"))
+        self.assertNotIn("sim:mac", self.ids())
+        self.assertEqual(self.sim.avb.sink, None)
+
+    def ids(self):
+        return [d["id"] for d in self.sim.report()["devices"]]
+
+    def test_stable_entity_ids(self):
+        self.assertEqual(M.SimAvb.eid("sim:mac"), M.SimAvb.eid("sim:mac"))
+        self.assertEqual(M.SimAvb.eid("sim:mac"), "02" + f"{__import__('zlib').crc32(b'sim:mac'):014x}")
+
+
+class AvbTable(unittest.TestCase):
+    """The device table with AVB devices: states, streams, in-use, checks."""
+
+    def setUp(self):
+        p = unittest.mock.patch("devd.log", lambda m: None)
+        p.start()
+        self.addCleanup(p.stop)
+        self.sim = M.SimDevices(("sim:mac", "sim:avb-interface", "sim:avb-busy", "sim:avb-24bit"))
+        self.t = M.DeviceTable(log=lambda m: None)
+        self.t.update(self.sim.report())
+
+    def dev(self, ident):
+        return next(d for d in self.t.config() if d["id"] == ident)
+
+    def ep(self, ident, key, i=0):
+        return self.dev(ident)[key][i]["endpoint"]
+
+    def test_states_and_streams(self):
+        self.assertEqual(self.dev("sim:mac")["state"], "connected")
+        d = self.dev("sim:avb-interface")
+        self.assertEqual((d["state"], d["clock"]), ("available", {"mode": "own"}))
+        self.assertEqual(d["streams"], [
+            {"direction": "input", "index": 0, "name": "Sim AVB Interface stream", "connected": None, "reason": None},
+            {"direction": "output", "index": 0, "name": "Sim AVB Interface stream", "connected": None,
+             "reason": None}])
+        self.assertNotIn("streams", self.dev("computer"))
+        self.assertEqual({e["active"] for e in d["inputs"]}, {False})
+
+    def test_missing_after_it_goes(self):
+        self.sim.unplug("sim:avb-interface")
+        self.t.update(self.sim.report())
+        self.assertEqual(self.dev("sim:avb-interface")["state"], "missing")
+        self.assertNotIn("streams", self.dev("sim:avb-interface"))
+
+    def test_in_use_names_avb_streams(self):
+        used = [self.ep("sim:avb-interface", "inputs", 3), self.ep("sim:mac", "outputs"),
+                self.ep("computer", "inputs")]
+        self.assertEqual(self.t.in_use(used), ["computer", "sim:avb-interface", "sim:avb-interface@input:0",
+                                               "sim:mac", "sim:mac@output:0"])
+
+    def test_listeners_sharing_the_boards_talker(self):
+        self.sim.connect("connect", "sim:avb-interface", "output", 0)
+        self.t.update(self.sim.report())
+        self.assertEqual(self.dev("sim:mac")["sharesOutputsWith"], ["sim:avb-interface"])
+        self.assertEqual(self.dev("sim:avb-interface")["sharesOutputsWith"], ["sim:mac"])
+        self.assertNotIn("sharesOutputsWith", self.dev("sim:avb-busy"))
+
+    def test_connect_checks(self):
+        mac_in = [self.ep("sim:mac", "inputs")]
+        r = self.t.connect_refusal
+        self.assertIn("not available", r("connect", "computer", "input", 0, ()))
+        self.assertIn("not available", r("connect", "sim:nothing", "input", 0, ()))
+        self.assertEqual(r("connect", "sim:mac", "input", 1, ()), "no input stream 1")
+        self.assertEqual(r("connect", "sim:mac", "input", 0, ()), "connected already")
+        self.assertIsNone(r("connect", "sim:avb-interface", "input", 0, ()))      # the Mac isn't routed
+        self.assertIn("in use by Sim Computer (AVB)", r("connect", "sim:avb-interface", "input", 0, mac_in))
+        self.assertIsNone(r("connect", "sim:avb-interface", "input", 0, mac_in, take=True))
+        self.assertIn("another talker", r("connect", "sim:avb-busy", "output", 0, ()))
+        self.assertIsNone(r("connect", "sim:avb-busy", "output", 0, (), take=True))
+        self.assertEqual(r("connect", "sim:avb-24bit", "input", 0, ()), "can't be connected: format")
+        self.assertIsNone(r("disconnect", "sim:mac", "output", 0, ()))
+        self.assertEqual(r("disconnect", "sim:avb-interface", "output", 0, ()), "not connected to the board")
 
 
 if __name__ == "__main__":

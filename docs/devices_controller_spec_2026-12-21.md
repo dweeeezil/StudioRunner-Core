@@ -2,9 +2,9 @@
 
 **Who this is for:** whoever builds device discovery and channel colours into a controller (StudioRunner, D6). It describes everything a controller sends and receives about devices, endpoints and colours, and what the mixer guarantees. The normative summary is in `FPGA Mixer OSC Standard.md` (*Devices*, *I/O patch*, *Channel colours*, *Config changed*); this document is the full version, with examples and a checklist.
 
-**Background, not needed to implement:** `discovery_proposal_2026-12-15.md` (§5 routing by device, §7 the API, §13 the D1 plan, §13.3a colours). In short: the board finds every sound device by itself (any class-compliant USB audio device, the computer, the network), gives it ports, and the controller routes **by device**, never by port.
+**Background, not needed to implement:** `discovery_proposal_2026-12-15.md` (§5 routing by device, §7 the API, §13 the D1 plan, §13.3a colours, §14 the D2 plan: AVB devices). In short: the board finds every sound device by itself (any class-compliant USB audio device, the computer, every AVB device on the network), gives it ports, and the controller routes **by device**, never by port.
 
-**Firmware state:** the reference server implements this contract (D1, 2026-12-21), with made-up devices in the simulator (§9). The board's image isn't built yet.
+**Firmware state:** the reference server implements this contract: D1 (USB devices, colours) on the board since image `d1-devices-20261221`; D2 (AVB devices, §5a) in the server and the simulator (§9), not on the board yet.
 
 ---
 
@@ -32,7 +32,8 @@ An **endpoint** is one channel of one device in one direction: "Scarlett 18i20 �
     "supported": true, "clock": { "mode": "board" }, "room": "ok",
     "inputs":  [ { "endpoint": 1, "label": "1", "ownLabel": "1", "active": true }, ... ],
     "outputs": [ { "endpoint": 9, "label": "1", "ownLabel": "1", "active": true }, ... ] },
-  { "id": "network", "kind": "avb", "name": "Network (AVB)", ... },
+  { "id": "avb:001b92fffe0a1c3d", "kind": "avb", "name": "StudioRunner AVB", "alias": "MacBook Pro",
+    "state": "connected", "clock": { "mode": "board" }, "streams": [ ... ], ... },
   { "id": "usb:1235:8215:P9X4A1B2", "kind": "usbHost", "name": "Scarlett 18i20 USB", "alias": "Drum rack",
     "state": "connected", "supported": true, "clock": { "mode": "resampled" }, "room": "short",
     "inputs":  [ { "endpoint": 33, "label": "Kick", "ownLabel": "Analogue 1", "active": true }, ...,
@@ -49,14 +50,14 @@ The keys are in the OSC Standard's *Devices* table. What a controller does with 
 
 - One group per device in `devices`, in that order. The heading is the alias if there is one, else the name. An input picker shows the device's `inputs`, an output picker its `outputs`. Skip devices with none in that direction, and devices with `supported: false`.
 - Each row shows the endpoint's `label`. Its value is `endpoint`. **None** (0) stays first, above the groups.
-- **Inactive endpoints** (`active: false`) stay pickable, shown dimmed, with the reason on the group: "disconnected" (`state: missing`), "no room" (`room: none`), or "some channels have no room" (`room: short`, on the inactive rows). Picking one is allowed. The channel stays silent until the endpoint is active; the routing then works with no change.
+- **Inactive endpoints** (`active: false`) stay pickable, shown dimmed, with the reason on the group: "disconnected" (`state: missing`), "no room" (`room: none`), "some channels have no room" (`room: short`, on the inactive rows), or for an AVB device "not connected" (`state: available`; picking one connects it, §5a). Picking one is allowed. The channel stays silent until the endpoint is active; the routing then works with no change.
 - A channel whose current source is inactive should say so on its strip, for example a dimmed source name with "disconnected".
-- **Outputs are unique** (unchanged): picking an output another output channel holds moves it. The echo for the other channel comes after yours (*I/O patch*).
+- **Outputs are unique** (unchanged): picking an output another output channel holds moves it. The echo for the other channel comes after yours (*I/O patch*). With AVB, two devices' endpoints can be one output (§5a, shared outputs): the move happens the same way, so just follow the echoes.
 - The timecode source picker is the input picker with "Off" in place of None.
 
 **A Devices panel** (settings or a sheet) lists the devices:
 
-- Each device: its alias or name, its kind ("USB device", "Computer", "Network"), and its state: connected, disconnected (`missing`), or "not supported" with `reason`. The clock (`resampled`: its own clock, converted; `board`: the mixer's), and the device's own `rate` if it has one.
+- Each device: its alias or name, its kind ("USB device", "Computer", "Network"), and its state: connected, available (AVB: on the network, not connected), disconnected (`missing`), or "not supported" with `reason`. The clock (`resampled`: its own clock, converted; `board`: the mixer's; AVB `own` and `mismatch`, §5a), and the device's own `rate` if it has one.
 - `room`: "no room" means another device of the same kind has the ports (today the board has 4 USB-host ports; one USB device at a time fits). `short` means only the first channels have ports.
 - Rename a device: `device/alias` (§5). Rename a channel: `device/label` from the device's channel list. Show `ownLabel` as the placeholder, so clearing restores it.
 - Forget a device: only on a disconnected one (§5).
@@ -103,6 +104,28 @@ Controller → mixer over TCP. Each accepted one is echoed to **every** controll
   If the device is plugged in again, it is a new device with new endpoint numbers. Ask before forgetting: "Forget Studio Mic? Channels using it will be unpatched."
 - Aliases and labels are kept across power cycles. Snapshots don't carry them: they belong to the devices, not to a mix.
 
+## 5a. AVB devices (D2)
+
+The board is its own AVDECC controller: every AVB device on the network is listed (`kind: "avb"`), with what it calls itself (`name`; macOS's side of its pairing with the board calls itself "StudioRunner AVB", so suggest an alias such as "MacBook Pro"). The board has **one AVB input stream and one AVB output stream** (8 channels each) until D5, and that shapes the UI:
+
+- **States:** `connected` (one of its streams is connected to the board), `available` (on the network, not connected), `missing`.
+- **`streams`**, one row each in the Devices panel: `direction` `input` (it sends to the mixer: its channels are the device's `inputs`) or `output` (the mixer sends to it), `index`, `name`, `connected` (`"board"`, `"other"`: another device has it, `null`) and `reason` (why it can't be connected, e.g. `"format"`; show it, and no connect button).
+- **Routing connects.** Pick an endpoint of an `available` device and the board connects its stream within a second or two, then `config/changed`: the endpoint becomes active. You don't need `device/connect` for that.
+  - **One device heard at a time.** Picking an input of a second talker moves the board's input to it **only if no channel of the current one is routed**. Otherwise the new one stays "no room" (`room: "none"`) until the user unroutes the first or takes it (below).
+  - **A listener connected to another device is "busy"** (`connected: "other"`): routing to it doesn't take it. Offer "Take" (below).
+- **`device/connect` / `device/disconnect`** for the Devices panel's buttons:
+
+  ```
+  /<name>/device/connect    "avb:02000000000000a1" "input" 0          connect its stream 0 to the mixer
+  /<name>/device/connect    "avb:02000000000000a1" "output" 0 "take"  take it from another device
+  /<name>/device/disconnect "avb:02000000000000a1" "output" 0
+  ```
+
+  Echoed as sent to every controller; the `config/changed` follows when it's done. Refused with the reason (show it): not an AVB device or not there, no such stream, connected already, its `reason`, the mixer's input in use by a routed device ("take it with \"take\""), busy, or (disconnect) not connected. Ask before "Take": "Stop hearing MacBook Pro?" / "Take Speaker from its other source?"
+- **A disconnect sticks.** The channels stay routed and go silent (the endpoints inactive, the device `available`), and the board doesn't connect the stream again by itself until the user connects it, or unroutes its channels and routes them again. Show those channels as "not connected", with the Connect button nearby.
+- **Shared outputs:** every AVB listener the board feeds hears the **same 8 outputs**: channel 3 of each is the board's AVB output 3. `sharesOutputsWith` lists the others. Show it on the device ("Shares outputs with Speaker"), and in the output picker mark rows that are shared. Routing "Speaker · In 3" moves the output channel that had "MacBook Pro · In 3" (one output), as the echoes show. If a second listener connects later and two output channels then share an output, the lower one plays; the other stays routed and silent.
+- **Clock:** `board` (follows the board), `own` (its own clock; the board doesn't hear it), `mismatch` (the board hears it but it doesn't follow: warn, "clock mismatch: expect clicks"). The board sets a device to follow it where the device can.
+
 ## 6. When devices come and go
 
 Plugging in, unplugging, or a device getting or losing ports changes the config: the `devices` block, and the patch's `options` and `optionLabels`. The mixer then sends `config/changed`, with no `set` before it. **Do what you already do for `config/changed`:** send `get/system/config`, discard `set`s until the reply, apply the reply (*Connect ordering*).
@@ -118,21 +141,27 @@ Snapshots store endpoint numbers. A recall puts "18i20 · Analogue 3" back on it
 
 ## 8. What it doesn't do (yet)
 
-- AVB devices on the network, with `state: "available"` and `device/connect` / `disconnect`: D2, the board as AVDECC controller. Plan for a third state and per-stream rows, but don't build them yet.
+- AVB: more than one stream each way (D5). Then each listener gets its own outputs and sharing goes, with no change to this API.
 - A device's own settings (gain, phantom power, internal routing): never. Those belong on the device or its maker's app (decision U10).
-- Today's ports: one USB device at a time gets the 4 USB-host ports, the computer 8 each way, the network 8 each way. D3 (the new link and a 192-port pool) lifts that. The config tells you, so nothing in the controller should depend on these numbers.
+- Today's ports: one USB device at a time gets the 4 USB-host ports, the computer 8 each way, the AVB devices 8 each way (one heard, every fed one sharing the outputs). D3 (the new link and a 192-port pool) lifts that. The config tells you, so nothing in the controller should depend on these numbers.
 
 ## 9. Testing without the board
 
 The simulator (`tools/osc_mixer_server.py` without `--hw`) has made-up devices that behave as the board's do. Today's pool is used, so a second USB device gets "no room":
 
 ```
-python3 osc_mixer_server.py --tcp-port 8000 --udp-port 8001 --sim-devices sim:interface
+python3 osc_mixer_server.py --tcp-port 8000 --udp-port 8001 --sim-devices sim:mac,sim:interface
 ```
 
 | Id | What | Endpoints |
 |---|---|---|
-| (always) `computer`, `network` | Computer (USB) 8 × 8, Network (AVB) 8 × 8 | |
+| (always) `computer` | Computer (USB) 8 × 8 | |
+| `sim:mac` | Sim Computer (AVB), 8 × 8, connected both ways as macOS connects the Mac (plugged in by default) | Out 1–8, In 1–8 |
+| `sim:avb-interface` | Sim AVB Interface, 8 × 8, follows the board's clock | Mic 1–8, Monitor 1–8 |
+| `sim:avb-stagebox` | Sim AVB Stage Box, 8 in, can't follow: `mismatch` when heard | Stage 1–8 |
+| `sim:avb-speaker` | Sim AVB Speaker, 8 out | Left, Right, In 3–8 |
+| `sim:avb-busy` | Sim AVB Speaker (in use), 8 out, fed by another device | "busy" |
+| `sim:avb-24bit` | Sim AVB 24-bit Device, 8 × 8, another format | `reason: "format"` |
 | `sim:interface` | Sim USB Interface, 4 in × 4 out (plugged in by default) | |
 | `sim:big` | Sim 20-channel Interface, 20 × 20 | "short" (4) or "no room" |
 | `sim:mic` | Sim USB Mic, 1 in | |
@@ -154,6 +183,10 @@ Scenarios worth trying:
 3. Forget a disconnected device: the channels using it go to None, and the device leaves the panel.
 4. Rename a device and a channel; the picker and the strips follow, on a second controller too.
 5. Colour a grouped channel: only that channel changes; save and recall a snapshot.
+6. Plug `sim:avb-interface`: available. Route Mic 1 to a channel: it connects, Sim Computer (AVB)'s inputs go inactive (none routed), and its Monitor outputs are fed too (it follows the board's clock).
+7. Route a Sim Computer (AVB) input first, then Mic 1: "no room". Connect it from the Devices panel: refused ("in use"); "Take" works.
+8. Plug `sim:avb-speaker`, connect its output stream: both it and Sim Computer (AVB) show "shares outputs". Route output 1 to "In 1" of one and output 2 to "Left" of the other: output 1 goes to None.
+9. `sim:avb-busy`: routing doesn't connect it; "Take" does. `sim:avb-24bit`: "format", no connect button. `sim:avb-stagebox` heard: "clock mismatch".
 
 ## 10. Checklist
 
@@ -167,4 +200,5 @@ Scenarios worth trying:
 - [ ] Error replies for device commands shown.
 - [ ] `config/changed` with no preceding `set` handled (hotplug).
 - [ ] Colours: own shades for light and dark, unknown value = None, never linked, on strips, pickers and the matrix.
+- [ ] AVB (§5a): `available` state, stream rows with connect / disconnect / take, the reasons, "busy", "no room" while another routed talker is heard, shared outputs marked, `mismatch` warned.
 - [ ] Tested against the simulator's scenarios (§9).

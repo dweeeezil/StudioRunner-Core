@@ -37,9 +37,10 @@ XP = "/mixer/set/inputMatrix/{}_{}/level"
 def ep(port, out=False):
     """D1: the endpoint the simulator's default devices give today's I/O port
     `port` (1-4 the USB host interface, sim:interface; 5-12 the computer;
-    13-20 the network), as an input (or an output, out). Numbered in the
-    order the server first sees them (the computer, the network, then the
-    interface), each device's inputs then its outputs. Checked against the
+    13-20 sim:mac, the AVB device connected both ways as macOS connects the
+    Mac), as an input (or an output, out). Numbered in the order the server
+    first sees them (the computer, sim:mac, then the interface), each
+    device's inputs then its outputs. Checked against the
     config by Devices.test_the_default_devices_and_their_endpoints."""
     if port <= 4:
         return 33 + (port - 1) + (4 if out else 0)
@@ -50,10 +51,10 @@ def ep(port, out=False):
 
 def sim_table(plugged=("sim:interface",), alias=None):
     """The stored device table of a server that has seen the simulator's
-    `plugged` devices (for a STATE), aliases {id: text} given."""
+    sim:mac and `plugged` devices (for a STATE), aliases {id: text} given."""
     from mixer_devices import DeviceTable, SimDevices
     t = DeviceTable(log=lambda m: None)
-    t.update(SimDevices(plugged).report())
+    t.update(SimDevices(("sim:mac",) + tuple(plugged)).report())
     for ident, text in (alias or {}).items():
         t.alias(ident, text)
     return t.stored()
@@ -978,10 +979,10 @@ VGROUP = {"type": "int", "min": 0, "max": 64, "default": 0, "group": "link"}   #
 NAME = {"type": "string", "default": "", "maxLength": 32}                       # Phase 14
 # D1: the patch's options are the simulator's default devices' endpoints, by device
 SIM_IN = ([(ep(p), f"Computer (USB) \u00b7 {p - 4}") for p in range(5, 13)]
-          + [(ep(p), f"Network (AVB) \u00b7 {p - 12}") for p in range(13, 21)]
+          + [(ep(p), f"Sim Computer (AVB) \u00b7 Out {p - 12}") for p in range(13, 21)]
           + [(ep(p), f"Sim USB Interface \u00b7 Input {p}") for p in range(1, 5)])
 SIM_OUT = ([(ep(p, True), f"Computer (USB) \u00b7 {p - 4}") for p in range(5, 13)]
-           + [(ep(p, True), f"Network (AVB) \u00b7 {p - 12}") for p in range(13, 21)]
+           + [(ep(p, True), f"Sim Computer (AVB) \u00b7 In {p - 12}") for p in range(13, 21)]
            + [(ep(p, True), f"Sim USB Interface \u00b7 Output {p}") for p in range(1, 5)])
 PATCH_IN, PATCH_OUT = ({"type": "enum", "default": 0.0, "group": "patch",
                         "options": [0.0] + [float(n) for n, _l in opts], "optionLabels": ["None"] + [l for _n, l in opts]}
@@ -2180,8 +2181,8 @@ class Devices(Phase15Case):
         c = self.config(a)
         self.assertIn("devices", c["capabilities"])
         d = {x["id"]: x for x in c["devices"]}
-        self.assertEqual(list(d), ["computer", "network", "sim:interface"])
-        for ident, ports in (("computer", range(5, 13)), ("network", range(13, 21)), ("sim:interface", range(1, 5))):
+        self.assertEqual(list(d), ["computer", "sim:mac", "sim:interface"])
+        for ident, ports in (("computer", range(5, 13)), ("sim:mac", range(13, 21)), ("sim:interface", range(1, 5))):
             self.assertEqual([e["endpoint"] for e in d[ident]["inputs"]], [ep(p) for p in ports], ident)
             self.assertEqual([e["endpoint"] for e in d[ident]["outputs"]], [ep(p, out=True) for p in ports], ident)
             self.assertTrue(all(e["active"] for k in ("inputs", "outputs") for e in d[ident][k]), ident)
@@ -2189,11 +2190,11 @@ class Devices(Phase15Case):
                                                              "clock", "room")},
                          {"kind": "usbHost", "name": "Sim USB Interface", "alias": "", "state": "connected",
                           "supported": True, "clock": {"mode": "resampled"}, "room": "ok"})
-        self.assertEqual(d["network"]["inputs"][0], {"endpoint": ep(13), "label": "1", "ownLabel": "1",
+        self.assertEqual(d["sim:mac"]["inputs"][0], {"endpoint": ep(13), "label": "Out 1", "ownLabel": "Out 1",
                                                       "active": True})
         src, dst = c["modules"]["source"], c["modules"]["destination"]
         self.assertEqual(len(src["options"]), 21)
-        self.assertEqual(src["optionLabels"][src["options"].index(float(ep(13)))], "Network (AVB) \u00b7 1")
+        self.assertEqual(src["optionLabels"][src["options"].index(float(ep(13)))], "Sim Computer (AVB) \u00b7 Out 1")
         self.assertEqual(dst["optionLabels"][-1], "Sim USB Interface \u00b7 Output 4")
         self.assertEqual(sorted(src["options"][1:] + dst["options"][1:]), [float(n) for n in range(1, 41)])
 
@@ -2259,7 +2260,7 @@ class Devices(Phase15Case):
         time.sleep(0.5)                                                              # the store's batch delay
         with open(os.path.join(self.dir, "state.json")) as f:
             stored = json.load(f)["devices"]
-        self.assertEqual([d["id"] for d in stored["devices"]], ["computer", "network", "sim:interface"])
+        self.assertEqual([d["id"] for d in stored["devices"]], ["computer", "sim:mac", "sim:interface"])
         self.assertEqual(stored["devices"][2]["inputs"][1]["label"], "Snare")
 
     def test_forget(self):
@@ -2278,7 +2279,7 @@ class Devices(Phase15Case):
                                          ("set/outputChannel/2/destination", 0.0),
                                          ("config/changed", [])])
         c = self.config(a)
-        self.assertEqual([d["id"] for d in c["devices"]], ["computer", "network"])
+        self.assertEqual([d["id"] for d in c["devices"]], ["computer", "sim:mac"])
         self.assertNotIn(float(ep(1)), c["modules"]["source"]["options"])
         self.assertEqual(self.get(a, "inputChannel/3/source"), float(ep(13)))        # the others stay
         self.send(a, "/mixer/sim/plug", "sim:interface")
@@ -2337,6 +2338,145 @@ class DevicesAndTimecode(Phase15Case):
         self.assertNotIn(float(ep(1)), self.config(a)["system"]["timecodeSource"]["options"])
 
 
+class AvbDevices(Phase15Case):
+    """D2 (standard "Devices", proposal sec. 14.4): AVB devices in the
+    simulator, on devd's own rules: available until connected, connected by
+    routing them (DQ2) or by device/connect, the board's talker shared by
+    every fed listener (DQ1: the move rule by port)."""
+
+    devices, send, changed = Devices.devices, Devices.send, Devices.changed
+
+    def wait_changed(self, link, timeout=5.0):
+        """Until config/changed (the server's device poll, every 0.5 s); the
+        other messages on the way are returned."""
+        link.sock.settimeout(timeout)
+        seen = []
+        while True:
+            m = link.read_message()
+            if m.address == "/mixer/config/changed":
+                return seen
+            seen.append((m.address[len("/mixer/"):], m.args))
+
+    def plug(self, link, ident):
+        self.send(link, "/mixer/sim/plug", ident)
+        self.changed(link)
+        return self.devices(link)[ident]
+
+    def test_available_until_routed(self):
+        a = self.tcp()
+        d = self.plug(a, "sim:avb-interface")
+        self.assertEqual((d["kind"], d["state"], d["clock"]), ("avb", "available", {"mode": "own"}))
+        self.assertEqual([(s["direction"], s["connected"], s["reason"]) for s in d["streams"]],
+                         [("input", None, None), ("output", None, None)])
+        self.assertFalse(any(e["active"] for e in d["inputs"] + d["outputs"]))
+        mic1 = d["inputs"][0]["endpoint"]
+        self.assertEqual(self.roundtrip(a, "/mixer/set/inputChannel/1/source", mic1), float(mic1))
+        self.wait_changed(a)                                    # devd connected it (the Mac unrouted)
+        d = self.devices(a)
+        self.assertEqual((d["sim:avb-interface"]["state"], d["sim:avb-interface"]["clock"]),
+                         ("connected", {"mode": "board"}))
+        self.assertTrue(all(e["active"] for e in d["sim:avb-interface"]["inputs"]))
+        self.assertFalse(any(e["active"] for e in d["sim:mac"]["inputs"]))
+        self.assertEqual(d["sim:mac"]["streams"][0]["connected"], None)
+        self.assertEqual(d["sim:mac"]["sharesOutputsWith"], ["sim:avb-interface"])   # fed it, to follow
+
+    def test_a_routed_talker_keeps_the_boards_input(self):
+        a = self.tcp()
+        self.assertEqual(self.roundtrip(a, "/mixer/set/inputChannel/0/source", ep(13)), float(ep(13)))
+        d = self.plug(a, "sim:avb-interface")
+        self.roundtrip(a, "/mixer/set/inputChannel/1/source", d["inputs"][0]["endpoint"])
+        time.sleep(1.2)                                          # two device polls
+        d = self.devices(a)
+        self.assertEqual((d["sim:avb-interface"]["state"], d["sim:avb-interface"]["room"]), ("available", "none"))
+        self.send(a, "/mixer/device/connect", "sim:avb-interface", "input", 0)
+        self.assertIn("in use by Sim Computer (AVB)", self.error(a, "device/connect"))
+        self.send(a, "/mixer/device/connect", "sim:avb-interface", "input", 0, "take")
+        self.assertEqual(self.wait_changed(a), [("device/connect", ["sim:avb-interface", "input", 0, "take"])])
+        self.assertEqual(self.devices(a)["sim:avb-interface"]["state"], "connected")
+
+    def test_connect_and_disconnect(self):
+        a, b = self.pair()
+        self.plug(a, "sim:avb-speaker")
+        self.changed(b)
+        self.send(a, "/mixer/device/connect", "sim:avb-speaker", "output", 0)
+        self.assertEqual(self.wait_changed(a), [("device/connect", ["sim:avb-speaker", "output", 0])])
+        self.assertEqual(self.wait_changed(b), [("device/connect", ["sim:avb-speaker", "output", 0])])
+        d = self.devices(a)
+        self.assertEqual((d["sim:avb-speaker"]["state"], d["sim:avb-speaker"]["outputs"][0]["label"]),
+                         ("connected", "Left"))
+        self.assertTrue(all(e["active"] for e in d["sim:avb-speaker"]["outputs"]))
+        self.assertEqual(d["sim:avb-speaker"]["sharesOutputsWith"], ["sim:mac"])
+        self.send(a, "/mixer/device/disconnect", "sim:avb-speaker", "output", 0)
+        self.assertEqual(self.wait_changed(a), [("device/disconnect", ["sim:avb-speaker", "output", 0])])
+        self.assertEqual(self.devices(a)["sim:avb-speaker"]["state"], "available")
+        self.assertNotIn("sharesOutputsWith", self.devices(a)["sim:mac"])
+
+    def test_refusals(self):
+        a = self.tcp()
+        self.plug(a, "sim:avb-24bit")
+        self.plug(a, "sim:avb-busy")
+        for args, why in ((["sim:avb-24bit", "input", 0], "can't be connected: format"),
+                          (["sim:mac", "input", 1], "no input stream 1"),
+                          (["sim:mac", "input", 0], "connected already"),
+                          (["computer", "input", 0], "not available (an AVB device on the network)"),
+                          (["sim:avb-busy", "output", 0], 'connected to another talker (take it with "take")')):
+            self.send(a, "/mixer/device/connect", *args)
+            self.assertEqual(self.error(a, "device/connect"), why, args)
+        for bad in (["sim:mac"], ["sim:mac", "sideways", 0], ["sim:mac", "input", -1], ["sim:mac", "input", 0.5],
+                    ["sim:mac", "input", 0, "please"]):
+            self.send(a, "/mixer/device/connect", *bad)
+            self.assertTrue(self.error(a, "device/connect").startswith("wrong arguments"), bad)
+        self.send(a, "/mixer/device/disconnect", "sim:avb-busy", "output", 0)
+        self.assertEqual(self.error(a, "device/disconnect"), "not connected to the board")
+        self.send(a, "/mixer/device/disconnect", "sim:mac", "output", 0, "take")
+        self.assertTrue(self.error(a, "device/disconnect").startswith("wrong arguments"))
+
+    def test_the_move_rule_by_port(self):
+        """DQ1: "Speaker · Left" is the board's AVB output 1, as "Mac · In 1"
+        is: routing it moves it from the output channel that had it."""
+        a = self.tcp()
+        self.plug(a, "sim:avb-speaker")
+        self.send(a, "/mixer/device/connect", "sim:avb-speaker", "output", 0)
+        self.wait_changed(a)
+        left = self.devices(a)["sim:avb-speaker"]["outputs"][0]["endpoint"]
+        self.assertEqual(self.roundtrip(a, "/mixer/set/outputChannel/0/destination", ep(13, out=True)),
+                         float(ep(13, out=True)))
+        a.send_message("/mixer/set/outputChannel/1/destination", [left])
+        got = [(m.address, m.args[0]) for m in (a.read_message(), a.read_message())]
+        self.assertEqual(got, [("/mixer/set/outputChannel/1/destination", float(left)),
+                               ("/mixer/set/outputChannel/0/destination", 0.0)])
+        self.assertEqual(self.roundtrip(a, "/mixer/set/outputChannel/2/destination", ep(14, out=True)),
+                         float(ep(14, out=True)))                # another port: nothing moves
+        busy = self.plug(a, "sim:avb-busy")["outputs"]           # no ports: two outputs, not one
+        self.roundtrip(a, "/mixer/set/outputChannel/2/destination", busy[0]["endpoint"])
+        self.roundtrip(a, "/mixer/set/outputChannel/3/destination", busy[1]["endpoint"])
+        self.assertEqual(self.get(a, "outputChannel/2/destination"), float(busy[0]["endpoint"]))
+
+    def test_a_recall_keeps_one_channel_per_port(self):
+        a = self.tcp()
+        left = self.plug(a, "sim:avb-speaker")["outputs"][0]["endpoint"]
+        self.roundtrip(a, "/mixer/set/outputChannel/0/destination", ep(13, out=True))
+        self.roundtrip(a, "/mixer/set/outputChannel/1/destination", left)    # no port yet: no move
+        self.assertEqual(self.get(a, "outputChannel/0/destination"), float(ep(13, out=True)))
+        a.send_message("/mixer/snapshot/save", ["Both"])
+        while a.read_message().address != "/mixer/snapshot/list":
+            pass
+        self.send(a, "/mixer/device/connect", "sim:avb-speaker", "output", 0)
+        self.wait_changed(a)
+        self.roundtrip(a, "/mixer/set/outputChannel/1/destination", 0)        # the recall sets it again
+        a.send_message("/mixer/snapshot/load", ["Both"])
+        while a.read_message().address != "/mixer/snapshot/loaded":
+            pass
+        self.assertEqual((self.get(a, "outputChannel/0/destination"), self.get(a, "outputChannel/1/destination")),
+                         (0.0, float(left)))                     # the later channel keeps it
+
+    def test_one_channel_per_port_when_ports_change(self):
+        import osc_mixer_server as srv
+        ports = {10.0: 13, 11.0: 13, 12.0: 14}
+        self.assertEqual(srv.one_channel_per_port({0: 10.0, 1: 11.0, 2: 12.0, 3: 0.0}, ports.get),
+                         {0: 10.0, 1: 0.0, 2: 12.0, 3: 0.0})
+
+
 class DevicesFromState(Phase15Case):
     """D1: the devices seen and their names are kept across a restart; a
     device not there now is missing, its routing kept."""
@@ -2347,7 +2487,7 @@ class DevicesFromState(Phase15Case):
     def test_kept_across_a_restart(self):
         a = self.tcp()
         d = {x["id"]: x for x in self.config(a)["devices"]}
-        self.assertEqual(list(d), ["computer", "network", "sim:interface", "sim:big"])
+        self.assertEqual(list(d), ["computer", "sim:mac", "sim:interface", "sim:big"])
         self.assertEqual((d["sim:interface"]["state"], d["sim:big"]["state"], d["sim:big"]["alias"]),
                          ("missing", "missing", "Drums"))
         self.assertEqual(self.get(a, "inputChannel/0/source"), float(ep(2)))
@@ -2439,6 +2579,25 @@ class DevicePortsInProcess(unittest.TestCase):
         self.assertEqual(len(self.hw["inputChannel"].banks), n)
         self.assertEqual(len(self.sent), 2)
 
+    def test_a_second_listener_on_a_port_another_channel_has(self):
+        """DQ1: output 0 has "Mac · In 1"; output 1 "Speaker · Left" while
+        the speaker isn't connected (no port, so nothing moved). Then it is:
+        port 13 twice. The lower channel keeps it; output 1 stays routed
+        and silent until the user routes it again."""
+        srv, st = self.srv, self.state
+        self.sim.plug("sim:avb-speaker")
+        srv.poll_devices(st, self.registry)
+        left = next(d for d in srv.DEVICES.config() if d["id"] == "sim:avb-speaker")["outputs"][0]["endpoint"]
+        st.set("outputChannel/0/destination", float(ep(13, out=True)))
+        st.set("outputChannel/1/destination", float(left))
+        for b in srv.BACKENDS.values():
+            b.seed_and_push(st)
+        self.assertEqual(self.hw["outputChannel"].banks[-1], {0: 13, 1: 0, 2: 0, 3: 0})
+        self.sim.connect("connect", "sim:avb-speaker", "output", 0)
+        srv.poll_devices(st, self.registry)
+        self.assertEqual(self.hw["outputChannel"].banks[-1], {0: 13, 1: 0, 2: 0, 3: 0})
+        self.assertEqual(st.get("outputChannel/1/destination"), float(left))
+
     def test_forget_tells_devd(self):
         srv, st = self.srv, self.state
         forgot = []
@@ -2461,7 +2620,7 @@ class DevicePortsInProcess(unittest.TestCase):
         st.set("inputChannel/2/source", float(ep(5)))
         srv.BACKENDS["inputChannel"].set_count(2, st)                                  # channel 2 hidden
         srv.poll_devices(st, self.registry)
-        self.assertEqual(self.told[-1], ["network", "sim:interface"])
+        self.assertEqual(self.told[-1], ["sim:interface", "sim:mac", "sim:mac@input:0"])
         k = len(self.told)
         srv.poll_devices(st, self.registry)                                            # unchanged: not again
         self.assertEqual(len(self.told), k)

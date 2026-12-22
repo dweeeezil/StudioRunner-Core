@@ -11,12 +11,18 @@ sockets), standard library + avdecc_pdu / avdecc_model from this directory.
                                                -> listener stream 0)
     avdecc_probe.py -i IF disconnect TALKER LISTENER
     avdecc_probe.py -i IF rxstate LISTENER     ACMP GET_RX_STATE
+    avdecc_probe.py -i IF dump [ENTITY_ID ...] [-o FILE]
+                                               every descriptor and the state of
+                                               every stream, raw, as JSON (all
+                                               entities that answer if no id is
+                                               given). Reads only: changes nothing.
 
 ENTITY_ID etc. are 16 hex digits (as `discover` prints them). Used against
 avb_entityd on a veth pair (the VM test) and, if needed, on the bench.
 """
 
 import argparse
+import json
 import os
 import random
 import select
@@ -37,13 +43,18 @@ NAMES = {v: k for k, v in vars(M).items() if k.isupper() and isinstance(v, int)
 
 
 class Probe:
-    def __init__(self, ifname):
-        self.s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(P.AVTP_ETHERTYPE))
-        self.s.bind((ifname, P.AVTP_ETHERTYPE))
-        idx = socket.if_nametoindex(ifname)
-        self.s.setsockopt(263, 1, struct.pack("iHH8s", idx, 0, 6, P.ADP_ACMP_MAC + b"\0\0"))
-        with open(f"/sys/class/net/{ifname}/address") as f:
-            self.mac = bytes.fromhex(f.read().strip().replace(":", ""))
+    def __init__(self, ifname, sock=None, mac=None):
+        """sock and mac: for tests, a stand-in for the raw socket."""
+        if sock is not None:
+            self.s, self.mac = sock, mac
+        else:
+            self.s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW,
+                                   socket.htons(P.AVTP_ETHERTYPE))
+            self.s.bind((ifname, P.AVTP_ETHERTYPE))
+            idx = socket.if_nametoindex(ifname)
+            self.s.setsockopt(263, 1, struct.pack("iHH8s", idx, 0, 6, P.ADP_ACMP_MAC + b"\0\0"))
+            with open(f"/sys/class/net/{ifname}/address") as f:
+                self.mac = bytes.fromhex(f.read().strip().replace(":", ""))
         self.seq = random.randrange(0x10000)
         self.macs = {}                       # entity id -> MAC (from its ADP)
 
@@ -111,11 +122,12 @@ class Probe:
         r = self.aem(target, "READ_DESCRIPTOR", struct.pack(">HHHH", 0, 0, dtype, index))
         return r["status"], r["payload"][4:]
 
-    def acmp(self, name, talker, listener, timeout=5.0):
+    def acmp(self, name, talker=0, listener=0, timeout=5.0, **kw):
         self.seq = (self.seq + 1) & 0xFFFF
         seq = self.seq
         self.send(P.ADP_ACMP_MAC, P.pack_acmp(P.ACMP[name], controller=CONTROLLER_ID,
-                                              talker=talker, listener=listener, sequence_id=seq))
+                                              talker=talker, listener=listener, sequence_id=seq,
+                                              **kw))
         resp = P.ACMP[name.replace("COMMAND", "RESPONSE")]
 
         def want(src, pdu):
@@ -128,6 +140,186 @@ class Probe:
         if r is None:
             raise SystemExit(f"no {name.replace('COMMAND', 'RESPONSE')}")
         return r
+
+
+# ------------------------------------------------------------------ dump
+#
+# D2 step 0 (discovery proposal sec. 14.6): a real entity's model, raw, as the
+# test fixture for the controller. Only reads: READ_DESCRIPTOR, GET_* (AEM)
+# and GET_RX_STATE / GET_TX_STATE (ACMP).
+
+AEM_IN_PROGRESS = 9                     # a final response follows
+MAX_DESCRIPTORS = 4096
+TRIES = 2
+# the audio unit's (number, base) pairs at 72 that are port descriptors:
+# stream port input / output, external port input / output, internal port
+# input / output (IEEE 1722.1-2013 descriptor types 0x0E-0x13)
+AUDIO_UNIT_PORTS = (0x000E, 0x000F, 0x0010, 0x0011, 0x0012, 0x0013)
+
+
+def type_name(t):
+    return NAMES.get(t, f"0x{t:04x}")
+
+
+class Dumper:
+    """One entity: every descriptor reachable from its current configuration,
+    then the read-only state commands. Nothing it sends changes the entity."""
+
+    def __init__(self, probe, target, log=lambda s: None):
+        self.p, self.target, self.log = probe, target, log
+        self.descriptors = {}          # (type, index) -> {"status", "hex"} or {"status": None}
+        self.commands = []
+        self.config = 0
+        self.timeout = 1.0
+
+    def aem(self, cmd, payload, timeout=None):
+        """The final response, or None after TRIES timeouts. No exceptions."""
+        timeout = self.timeout if timeout is None else timeout
+        for _ in range(TRIES):
+            try:
+                r = self.p.aem(self.target, cmd, payload, timeout)
+            except SystemExit:
+                continue
+            while r is not None and r["status"] == AEM_IN_PROGRESS:
+                seq = r["sequence_id"]
+                r = self.p.recv(timeout, lambda src, pdu, seq=seq: (
+                    P.unpack_aecp(pdu) if pdu and pdu[0] == P.SUBTYPE_AECP
+                    and P.unpack_aecp(pdu)["sequence_id"] == seq
+                    and P.unpack_aecp(pdu)["message_type"] == P.AECP_AEM_RESPONSE
+                    and P.unpack_aecp(pdu)["status"] != AEM_IN_PROGRESS else None))
+            if r is not None:
+                return r
+        return None
+
+    def read(self, dtype, index):
+        key = (dtype, index)
+        if key in self.descriptors:
+            return self.descriptors[key].get("bytes")
+        if len(self.descriptors) >= MAX_DESCRIPTORS:
+            return None
+        cfg = 0 if dtype == M.ENTITY else self.config
+        r = self.aem("READ_DESCRIPTOR", struct.pack(">HHHH", cfg, 0, dtype, index))
+        if r is None:
+            self.descriptors[key] = {"status": None}
+            return None
+        d = r["payload"][4:] if r["status"] == P.AEM_SUCCESS else None
+        self.descriptors[key] = {"status": r["status"], "bytes": d}
+        return d
+
+    @staticmethod
+    def pairs(d, count_at, offset_at):
+        if d is None or len(d) < max(count_at, offset_at) + 2:
+            return []
+        n, off = struct.unpack_from(">H", d, count_at)[0], struct.unpack_from(">H", d, offset_at)[0]
+        return [struct.unpack_from(">HH", d, off + 4 * i) for i in range(n)
+                if off + 4 * i + 4 <= len(d)]
+
+    def walk(self):
+        ent = self.read(M.ENTITY, 0)
+        if ent is None:
+            return
+        if len(ent) >= 312:
+            self.config = struct.unpack_from(">H", ent, 310)[0]
+        cfg = self.read(M.CONFIGURATION, self.config)
+        for dtype, count in self.pairs(cfg, 70, 72):           # descriptor_counts
+            for i in range(count):
+                self.read(dtype, i)
+        for (dtype, index), v in list(self.descriptors.items()):
+            d = v.get("bytes")
+            if dtype == M.AUDIO_UNIT and d is not None and len(d) >= 72 + 4 * len(AUDIO_UNIT_PORTS):
+                for k, ptype in enumerate(AUDIO_UNIT_PORTS):
+                    n, base = struct.unpack_from(">HH", d, 72 + 4 * k)
+                    for i in range(base, base + n):
+                        self.read(ptype, i)
+        for (dtype, index), v in list(self.descriptors.items()):
+            d = v.get("bytes")
+            if dtype in (M.STREAM_PORT_INPUT, M.STREAM_PORT_OUTPUT) and d is not None and len(d) >= 20:
+                nc, bc, nm, bm = struct.unpack_from(">HHHH", d, 12)
+                for i in range(bc, bc + nc):
+                    self.read(M.AUDIO_CLUSTER, i)
+                for i in range(bm, bm + nm):
+                    self.read(M.AUDIO_MAP, i)
+            elif dtype == M.LOCALE and d is not None and len(d) >= 72:
+                ns, bs = struct.unpack_from(">HH", d, 68)
+                for i in range(bs, bs + ns):
+                    self.read(M.STRINGS, i)
+            elif dtype == M.CLOCK_DOMAIN and d is not None and len(d) >= 76:
+                off, n = struct.unpack_from(">HH", d, 72)
+                for i in range(n):
+                    if off + 2 * i + 2 <= len(d):
+                        self.read(M.CLOCK_SOURCE, struct.unpack_from(">H", d, off + 2 * i)[0])
+
+    def state(self):
+        def ask(cmd, payload):
+            r = self.aem(cmd, payload)
+            self.commands.append({"command": cmd, "payload": payload.hex(),
+                                  "status": None if r is None else r["status"],
+                                  "response": None if r is None else r["payload"].hex()})
+        ask("GET_CONFIGURATION", b"")
+        for (dtype, index) in sorted(self.descriptors):
+            if self.descriptors[(dtype, index)].get("bytes") is None:
+                continue
+            one = struct.pack(">HH", dtype, index)
+            if dtype in (M.STREAM_INPUT, M.STREAM_OUTPUT):
+                ask("GET_STREAM_FORMAT", one)
+                ask("GET_STREAM_INFO", one)
+            elif dtype == M.CLOCK_DOMAIN:
+                ask("GET_CLOCK_SOURCE", one)
+            elif dtype == M.AUDIO_UNIT:
+                ask("GET_SAMPLING_RATE", one)
+            elif dtype == M.AVB_INTERFACE:
+                ask("GET_AVB_INFO", one)
+            elif dtype in (M.STREAM_PORT_INPUT, M.STREAM_PORT_OUTPUT):
+                ask("GET_AUDIO_MAP", one + struct.pack(">HH", 0, 0))
+        acmp = []
+        for (dtype, index) in sorted(self.descriptors):
+            if self.descriptors[(dtype, index)].get("bytes") is None:
+                continue
+            if dtype == M.STREAM_INPUT:
+                name, kw = "GET_RX_STATE_COMMAND", {"listener": self.target, "listener_uid": index}
+            elif dtype == M.STREAM_OUTPUT:
+                name, kw = "GET_TX_STATE_COMMAND", {"talker": self.target, "talker_uid": index}
+            else:
+                continue
+            try:
+                r = self.p.acmp(name, timeout=self.timeout, **kw)
+            except SystemExit:
+                r = None
+            acmp.append({"command": name, "index": index,
+                         "response": None if r is None else
+                         {k: (v.hex() if isinstance(v, bytes) else v) for k, v in r.items()}})
+        return acmp
+
+    def dump(self):
+        self.walk()
+        acmp = self.state() if self.descriptors.get((M.ENTITY, 0), {}).get("bytes") else []
+        missing = sum(1 for v in self.descriptors.values() if v["status"] is None)
+        self.log(f"entity {self.target:016x}: {len(self.descriptors)} descriptors"
+                 f" ({missing} unanswered), {len(self.commands)} commands, {len(acmp)} stream states")
+        return {"entity_id": f"{self.target:016x}",
+                "configuration": self.config,
+                "descriptors": [{"type": t, "type_name": type_name(t), "index": i,
+                                 "status": v["status"],
+                                 "hex": None if v.get("bytes") is None else v["bytes"].hex()}
+                                for (t, i), v in sorted(self.descriptors.items())],
+                "commands": self.commands,
+                "acmp": acmp}
+
+
+def cmd_dump(p, targets, log):
+    found = p.discover()
+    if not targets:
+        targets = sorted(found)
+    out = {"version": 1, "tool": "avdecc_probe.py dump", "entities": []}
+    for t in targets:
+        e = Dumper(p, t, log).dump()
+        a = found.get(t)
+        e["adp"] = None if a is None else {k: v for k, v in a.items()}
+        e["mac"] = P.mac_str(p.macs[t]) if t in p.macs else None
+        out["entities"].append(e)
+    if not targets:
+        log("no entity answered ENTITY_DISCOVER")
+    return out
 
 
 def name_of(desc):
@@ -197,8 +389,9 @@ def cmd_read(p, target):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("-i", "--interface", default="end0")
-    ap.add_argument("cmd", choices=["discover", "read", "connect", "disconnect", "rxstate"])
+    ap.add_argument("cmd", choices=["discover", "read", "connect", "disconnect", "rxstate", "dump"])
     ap.add_argument("ids", nargs="*")
+    ap.add_argument("-o", "--output", help="dump: write the JSON here (default: stdout)")
     a = ap.parse_args(argv)
     p = Probe(a.interface)
     ids = [int(x.replace(":", ""), 16) for x in a.ids]
@@ -209,6 +402,15 @@ def main(argv=None):
                   f"gm {e['gm_id']:016x}  index {e['available_index']}")
     elif a.cmd == "read":
         cmd_read(p, ids[0])
+    elif a.cmd == "dump":
+        out = cmd_dump(p, ids, lambda s: print(s, file=sys.stderr, flush=True))
+        text = json.dumps(out, indent=1) + "\n"
+        if a.output:
+            with open(a.output, "w") as f:
+                f.write(text)
+            print(f"written: {a.output}", file=sys.stderr)
+        else:
+            sys.stdout.write(text)
     elif a.cmd in ("connect", "disconnect"):
         name = "CONNECT_RX_COMMAND" if a.cmd == "connect" else "DISCONNECT_RX_COMMAND"
         r = p.acmp(name, ids[0], ids[1])

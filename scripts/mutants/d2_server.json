@@ -1,0 +1,140 @@
+[
+ {
+  "name": "available shown as missing",
+  "file": "tools/mixer_devices.py",
+  "old": "        return d[\"state\"] if d[\"state\"] in (\"connected\", \"available\") else \"missing\"",
+  "new": "        return d[\"state\"] if d[\"state\"] in (\"connected\",) else \"missing\""
+ },
+ {
+  "name": "no stream words in in-use",
+  "file": "tools/mixer_devices.py",
+  "old": "                        if d.kind == \"avb\":\n                            out.add(",
+  "new": "                        if False:\n                            out.add("
+ },
+ {
+  "name": "in-use sides swapped",
+  "file": "tools/mixer_devices.py",
+  "old": "out.add(f\"{d.id}@{'input' if direction == 'in' else 'output'}:{e.stream}\")",
+  "new": "out.add(f\"{d.id}@{'output' if direction == 'in' else 'input'}:{e.stream}\")"
+ },
+ {
+  "name": "streams not in config",
+  "file": "tools/mixer_devices.py",
+  "old": "                if d.kind == \"avb\":\n                    dev[\"streams\"]",
+  "new": "                if False:\n                    dev[\"streams\"]"
+ },
+ {
+  "name": "sharing not shown",
+  "file": "tools/mixer_devices.py",
+  "old": "                    if d.id in fed and len(fed) > 1:",
+  "new": "                    if False:"
+ },
+ {
+  "name": "sink in use not refused",
+  "file": "tools/mixer_devices.py",
+  "old": "            if sink is not None and self.stream_endpoints(sink[0], \"input\", sink[1]) & set(routed):",
+  "new": "            if False:"
+ },
+ {
+  "name": "busy listener not refused",
+  "file": "tools/mixer_devices.py",
+  "old": "        elif s.get(\"connected\") == \"other\":\n            return",
+  "new": "        elif False:\n            return"
+ },
+ {
+  "name": "take ignored",
+  "file": "tools/mixer_devices.py",
+  "old": "        if take:\n            return None",
+  "new": "        if False:\n            return None"
+ },
+ {
+  "name": "format not refused",
+  "file": "tools/mixer_devices.py",
+  "old": "        if s.get(\"reason\"):\n            return f\"can't be connected",
+  "new": "        if False:\n            return f\"can't be connected"
+ },
+ {
+  "name": "connected again",
+  "file": "tools/mixer_devices.py",
+  "old": "        if s.get(\"connected\") == \"board\":\n            return \"connected already\"",
+  "new": "        if False:\n            return \"connected already\""
+ },
+ {
+  "name": "disconnect anything",
+  "file": "tools/mixer_devices.py",
+  "old": "            return None if s.get(\"connected\") == \"board\" else \"not connected to the board\"",
+  "new": "            return None"
+ },
+ {
+  "name": "usb device connectable",
+  "file": "tools/mixer_devices.py",
+  "old": "        if entry is None or entry.get(\"kind\") != \"avb\" or entry.get(\"supported\") is False:",
+  "new": "        if entry is None or entry.get(\"supported\") is False:"
+ },
+ {
+  "name": "sim: no feed after hearing",
+  "file": "tools/mixer_devices.py",
+  "old": "            if listens and follows and self.rx[ident] is None:     # fed, so it can follow (U15)",
+  "new": "            if False:"
+ },
+ {
+  "name": "sim: busy taken",
+  "file": "tools/mixer_devices.py",
+  "old": "                (self.rx[ident] is None or \"take\" in w[4:]):",
+  "new": "                True:"
+ },
+ {
+  "name": "sim: no automatic connects",
+  "file": "tools/mixer_devices.py",
+  "old": "        self.devd._avb_connects()\n",
+  "new": "        pass\n"
+ },
+ {
+  "name": "move rule by endpoint only",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    pa = device_port(a)\n    return pa != 0 and pa == device_port(b)",
+  "new": "    return False"
+ },
+ {
+  "name": "move rule on no port",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    return pa != 0 and pa == device_port(b)",
+  "new": "    return pa == device_port(b)"
+ },
+ {
+  "name": "recall by endpoint only",
+  "file": "tools/osc_mixer_server.py",
+  "old": "                if other != index and same_output(held, value):",
+  "new": "                if other != index and held == value:"
+ },
+ {
+  "name": "two channels on one port",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        if p and p in seen:",
+  "new": "        if False:"
+ },
+ {
+  "name": "push without the port rule",
+  "file": "tools/osc_mixer_server.py",
+  "old": "            entries = one_channel_per_port(entries, self.patch.port)",
+  "new": "            pass"
+ },
+ {
+  "name": "take dropped",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    echo = [ident, side, stream] + ([\"take\"] if take else [])",
+  "new": "    echo = [ident, side, stream]"
+ },
+ {
+  "name": "not checked before sending",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    why = DEVICES.connect_refusal(verb, ident, side, stream, routed_endpoints(state), take=take)",
+  "new": "    why = None"
+ },
+ {
+  "name": "negative stream taken",
+  "file": "tools/osc_mixer_server.py",
+  "old": "            or stream is None or stream < 0:",
+  "new": "            or stream is None:"
+ }
+]

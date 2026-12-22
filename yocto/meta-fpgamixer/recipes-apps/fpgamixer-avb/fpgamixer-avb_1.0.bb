@@ -19,6 +19,7 @@ SRC_URI = " \
     file://avdecc_pdu.py \
     file://avdecc_model.py \
     file://avdecc_entity.py \
+    file://avdecc_controller.py \
     file://msrp.py \
     file://avdecc_probe.py \
     file://avb.conf \
@@ -64,7 +65,7 @@ do_install() {
 
     install -d ${D}${APPDIR}
     for f in avb_net.py avb_entityd.py avdecc_pdu.py avdecc_model.py avdecc_entity.py \
-             msrp.py avdecc_probe.py; do
+             avdecc_controller.py msrp.py avdecc_probe.py; do
         install -m 0644 ${S}/$f ${D}${APPDIR}/
     done
 
