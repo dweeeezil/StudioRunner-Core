@@ -440,4 +440,14 @@ Nothing of step C's own checks (§11.3) is done by this.
 - **The `eq1` lesson (a RAM trimmed by synthesis):** every memory of `u_pool_dyn` is LUT RAM and keeps at least its declared width in the routed design: `xbuf` and `kbuf` 24 of 24 bits (raw samples), `ctlbuf` 8 of 8, `hst_mem` 112 of 112, `bst_mem` 60 for 58 declared. The dynamics window's 11 lanes are 23 bits, the full word. Reports: `build/dy1chk_*.rpt`, `dy1chk_ram.rpt`, `dy1chk_dynbits.txt`.
 - XSA: `build/fpgamixer_dy1chk.xsa`.
 
-**Next:** the image (`dy1-dynamics`, on d2c's software), checked inside, then a short bench.
+**The image `dy1-dynamics-20261222`** (2026-12-22): `build/sd/dy1-dynamics-20261222.wic.xz`, 109,767,112 bytes, MD5 `9bbc52b7c675e7c52d5359007766f47b`, the same on both ends, `xz -t` OK. Not flashed.
+- **The SDT:** `tc1`'s (kept as `build/sdt.tc1`, on the VM `~/edf/sdt.tc1`) with what the two windows change, the method of the timecode proposal §12.1: the bitstream `fpgamixer_dy1chk.bit` (MD5 `eca6217d…`); `pl.dtsi` `firmware-name`; `pcw.dtsi` the nodes `M_AXI_DYNPOOL@80014000` and `M_AXI_DYNMTR@80015000`, 0x1000 each; `system-top.dts` their lines in the four `ranges` lists. The XSA's `psu_init` files are byte-identical to `tc1`'s, and its address map differs by exactly these two windows.
+- **Built:** layer at `9c12010-dirty`, whose `tools/` is `306dfce`'s; `~/edf/logs/dy1-build.sh` (`gen-machine-conf` exit 0, then `bitbake edf-linux-disk-image xilinx-bootbin`): 15,145 tasks, all succeeded, 5 min 26 s, the same 23 warnings as `d2c`. The VM's machine config and `build/conf/dts` from `tc1` are kept as `genesys-zu3eg.conf.tc1` and `conf/dts.tc1`.
+- **A lesson:** my first try ran bitbake without `gen-machine-conf`. It failed on the bitstream path, and with the path edited by hand it built an image whose `boot.bin` had dy1's bitstream but `tc1`'s device trees (the trees come from `build/conf/dts`, which only `gen-machine-conf` rewrites). The inside check caught it; that image (`bbec3ffd…`) was discarded. A new SDT always needs `gen-machine-conf`.
+- **Checked inside the `.wic`:**
+  - `boot.bin` carries dy1's bitstream and none of `tc1`'s, and the deployed bitstream's MD5 is the XSA's;
+  - both device trees in `boot.bin` have `M_AXI_DYNPOOL@80014000`, `M_AXI_DYNMTR@80015000`, the timecode and EQ windows, and `firmware-name` `fpgamixer_dy1chk.bit.bin`;
+  - the rootfs passes `e2fsck`; `VERSION` is `9c12010-dirty`; the 25 server files match `306dfce` byte for byte (the gadget script its layer source);
+  - the image's own server, run in sim, offers the types `gain`, `eq`, `dyn`, the `dyn` pool with 32 slots and the 12 modules in the spec's order, and answers an insert with `dyn:0`.
+
+**Next:** the short bench: the board boots, today's audio works, one compressor by ear with its meter.
