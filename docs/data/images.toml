@@ -343,7 +343,7 @@ purpose = "D2 with the bench fixes: format notifications, the 'own controller' r
 [[image]]
 name = "d2c-avb-20261222"
 date = 2026-12-22
-state = "on-board"
+state = "fallback"
 md5 = "6ae33a082369830ce0b1f3d89f48858d"
 doc = "docs/discovery_proposal_2026-12-15.md"
 purpose = "d2b with AVB devices recognised by the MAC alone (macOS changes its entity model id too); only devd.py differs"
@@ -351,7 +351,7 @@ purpose = "d2b with AVB devices recognised by the MAC alone (macOS changes its e
 [[image]]
 name = "dy1-dynamics-20261222"
 date = 2026-12-22
-state = "not-flashed"
+state = "on-board"
 md5 = "9bbc52b7c675e7c52d5359007766f47b"
 doc = "docs/dynamics_proposal_2026-11-22.md"
 purpose = "d2c with the dynamics pool (compressor, expander, gate; sidechain keys; the dyn meter); bitstream dy1chk"

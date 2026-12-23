@@ -1,0 +1,166 @@
+[
+ {
+  "name": "rx: no zero write-back after a fetch",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "                        rst <= R_ZERO;\n                    end\n                end\n                // hold",
+  "new": "                        rx_next <= rx_frame + 1'b1; rx_fetched <= rx_fetched + 1'b1; rst <= R_IDLE;\n                    end\n                end\n                // hold"
+ },
+ {
+  "name": "rx: skipped frames not zeroed",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "                            zonly        <= 1'b1;\n                            rst          <= R_ZERO;",
+  "new": "                            rx_skipped   <= rx_skipped + 1'b1;\n                            rx_next      <= rx_next + 1'b1;"
+ },
+ {
+  "name": "rx: a ring behind, jump without zeroing the last R",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "                            rx_next    <= frames + 1'b1 - ring_frames;",
+  "new": "                            rx_next    <= frames + 1'b1;"
+ },
+ {
+  "name": "rx: frame tag not checked at the strobe",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "h_dist == 8'sd0 && rxq_rd_level",
+  "new": "rxq_rd_level",
+  "expect": "survives: unreachable. A wrong-numbered frame at the head at a strobe needs a fetch skipped for no FIFO room with a later one fetched before its turn; room runs out only with five frames queued, and the core takes one per frame. Kept as a cheap guard."
+ },
+ {
+  "name": "rx: frame played before it is whole",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": " && rxq_rd_level >= RLW'(P);",
+  "new": ";"
+ },
+ {
+  "name": "rx: stale frames never dropped",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "h_first && h_dist < 8'sd0;",
+  "new": "1'b0;"
+ },
+ {
+  "name": "rx: stale test off by one",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "h_first && h_dist < 8'sd0;",
+  "new": "h_first && h_dist <= 8'sd0;"
+ },
+ {
+  "name": "rx: plays while disabled",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "frame_i && en_m && !dropping",
+  "new": "frame_i && !dropping"
+ },
+ {
+  "name": "rx: late counted while disabled",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "if (!start_play && en_m) ev_late",
+  "new": "if (!start_play) ev_late"
+ },
+ {
+  "name": "rx: first flag on the wrong word",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "{(rword == '0), 8'(rx_frame)",
+  "new": "{(rword == 1), 8'(rx_frame)"
+ },
+ {
+  "name": "ring: 512-byte frame stride",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "return base + (AW'(f & mask) << 10);",
+  "new": "return base + (AW'(f & mask) << 9);"
+ },
+ {
+  "name": "ring: no wrap mask",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "return base + (AW'(f & mask) << 10);",
+  "new": "return base + (AW'(f) << 10);"
+ },
+ {
+  "name": "cdc: frame count crosses in binary",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "fm_gray <= bin2gray(fm + 1'b1);",
+  "new": "fm_gray <= fm + 1'b1;"
+ },
+ {
+  "name": "tx: tag one frame on",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "{1'b1, 8'(fm), tx_data}",
+  "new": "{1'b1, 8'(fm + 1'b1), tx_data}"
+ },
+ {
+  "name": "tx: frame number from the tag ignored",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "assign t_full = frames - 32'(8'(frames[7:0] - t_tag));",
+  "new": "assign t_full = frames;"
+ },
+ {
+  "name": "tx: no sign extension",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "32'($signed(t_sample));",
+  "new": "32'(t_sample);"
+ },
+ {
+  "name": "tx: FIFO room not checked",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "(int'(txq_wr_level) <= TX_FIFO - P)",
+  "new": "1'b1"
+ },
+ {
+  "name": "axi: WVALID without data",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "(w_tx ? tx_whave : 1'b1)",
+  "new": "1'b1"
+ },
+ {
+  "name": "axi: WLAST one beat early",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "assign m_axi_wlast   = (int'(wbeat) == NB - 1);",
+  "new": "assign m_axi_wlast   = (int'(wbeat) == NB - 2);"
+ },
+ {
+  "name": "axi: zeroing writes carry the tx buffer",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "assign m_axi_wdata   = w_tx ? tx_wbuf : '0;",
+  "new": "assign m_axi_wdata   = tx_wbuf;"
+ },
+ {
+  "name": "axi: rd errors not counted",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "                        if (m_axi_rresp != 2'b00) rd_errors <= rd_errors + 1'b1;\n",
+  "new": ""
+ },
+ {
+  "name": "axi: wr errors not counted",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "                    if (m_axi_bresp != 2'b00) wr_errors <= wr_errors + 1'b1;\n",
+  "new": ""
+ },
+ {
+  "name": "busy: ignores the write channel",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": " || (tst == T_DATA) || (wst != W_IDLE);",
+  "new": " || (tst == T_DATA);",
+  "expect": "survives: equivalent. The tx writer stays in T_DATA until its burst's response (tx_wdone) and the fetcher in R_ZWAIT until its zero write's (rx_wdone), so wst != W_IDLE adds nothing to busy. Kept as a guard; phase G checks busy covers a burst and a slow response."
+ },
+ {
+  "name": "irq: period one too long",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "if (irq_cnt <= 16'd1) begin",
+  "new": "if (irq_cnt == 16'd0) begin"
+ },
+ {
+  "name": "irq: pulse one cycle short",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "irq <= (irq_w != '0);",
+  "new": "irq <= (irq_w > 1);"
+ },
+ {
+  "name": "rx: zero request dropped after one cycle",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "R_ZERO: if (wst == W_AW && !w_tx) rst <= R_ZWAIT;",
+  "new": "R_ZERO: rst <= R_ZWAIT;"
+ },
+ {
+  "name": "rx: a drop gives up when the FIFO runs dry",
+  "file": "src/rtl/pcm_pool_link.sv",
+  "old": "                end else if (!rxq_empty) begin\n                    dropping <= 1'b0;\n                end",
+  "new": "                end else begin\n                    dropping <= 1'b0;\n                end"
+ }
+]

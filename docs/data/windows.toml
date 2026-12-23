@@ -10,6 +10,10 @@
 # ids: the IDs software accepts at 0x000 (first = what the hardware has today).
 # feature: features.toml id. Every window with a header starts with
 # ID, CONFIG, CTRL (COMMIT), COUNT; see docs/architecture_modules.md sec. 4.1.
+#
+# D3 (2026-12-22): the three link status windows (0x8000_1000 / 4000 / C000)
+# and the three Audio Formatters (0x8010_0000 .. 0x8012_FFFF) left the
+# hardware with the port pool; they are in git history before D3.
 
 [[window]]
 name = "matrix"
@@ -23,18 +27,6 @@ python = "MatrixHW"
 zone = "inputMatrix"
 feature = "osc-control"
 about = "input matrix (input -> bus since Phase 12)"
-
-[[window]]
-name = "linkstat"
-base = 0x8000_1000
-size = 0x1000
-kind = "stat"
-ids = [0x4C4B_5001]
-rtl = "src/rtl/pcm_link_stat_regs.sv"
-instance = "u_link_stat"
-python = "LinkStatHW"
-feature = "usb-device"
-about = "PS-PL link #1 counters and FIFO watermarks"
 
 [[window]]
 name = "mclk"
@@ -59,18 +51,6 @@ instance = "u_mclk_ctrl"
 python = "MediaClockSteerHW"
 feature = "media-clock"
 about = "mclk steering rate (MMCM fine phase shift)"
-
-[[window]]
-name = "linkstat2"
-base = 0x8000_4000
-size = 0x1000
-kind = "stat"
-ids = [0x4C4B_5001]
-rtl = "src/rtl/pcm_link_stat_regs.sv"
-instance = "u_link2_stat"
-python = "LinkStatHW"
-feature = "avb"
-about = "PS-PL link #2 (AVB) counters"
 
 [[window]]
 name = "busmatrix"
@@ -159,18 +139,6 @@ instance = "u_outmtr_regs"
 python = "OutputMeterHW"
 feature = "metering"
 about = "output peak meters"
-
-[[window]]
-name = "linkstat3"
-base = 0x8000_C000
-size = 0x1000
-kind = "stat"
-ids = [0x4C4B_5001]
-rtl = "src/rtl/pcm_link_stat_regs.sv"
-instance = "u_link3_stat"
-python = "LinkStatHW"
-feature = "usb-host"
-about = "PS-PL link #3 (USB host) counters"
 
 [[window]]
 name = "inpatch"
@@ -274,28 +242,25 @@ feature = "dynamics"
 about = "dynamics gain-reduction meters, one per slot (in progress)"
 
 [[window]]
-name = "formatter1"
-base = 0x8010_0000
-size = 0x10000
-kind = "driver"
-driver = "xlnx_formatter_pcm (ALSA card FPGAmixerLink)"
-feature = "usb-device"
-about = "AMD Audio Formatter #1, link #1 (USB device front door)"
+name = "poolctl"
+base = 0x8001_6000
+size = 0x1000
+kind = "reg"
+ids = [0x5043_5001]
+rtl = "src/rtl/pcm_pool_regs_axil.sv"
+instance = "u_pool_regs"
+python = "PoolCtlHW"
+feature = "discovery"
+about = "the port pool link's controls (D3): enable, the ring bases, the ring size, the interrupt period; for the driver only"
 
 [[window]]
-name = "formatter2"
-base = 0x8011_0000
-size = 0x10000
-kind = "driver"
-driver = "xlnx_formatter_pcm (ALSA card FPGAmixerLink2)"
-feature = "avb"
-about = "AMD Audio Formatter #2, link #2 (AVB front door)"
-
-[[window]]
-name = "formatter3"
-base = 0x8012_0000
-size = 0x10000
-kind = "driver"
-driver = "xlnx_formatter_pcm (ALSA card FPGAmixerLink3)"
-feature = "usb-host"
-about = "AMD Audio Formatter #3, link #3 (USB host front door)"
+name = "poolstat"
+base = 0x8001_7000
+size = 0x1000
+kind = "reg"
+ids = [0x5053_5001]
+rtl = "src/rtl/pcm_pool_regs_axil.sv"
+instance = "u_pool_regs"
+python = "PoolStatHW"
+feature = "discovery"
+about = "the port pool link's status (D3): the frame counter, RX_NEXT, TX_LAST, counters; read-only"

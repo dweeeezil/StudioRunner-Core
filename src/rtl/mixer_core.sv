@@ -26,6 +26,15 @@
 // destination entry names (0 = None; pcm_patch2stream.sv, pcm_stream2patch.sv).
 // The core still doesn't know what the ports are (the platform's map).
 //
+// D3 (2026-12-22): with PORT_STREAM = 1 the ports come and go as PORT
+// STREAMS instead (docs/architecture_modules.md 2.2: s_ch = the port, every
+// port once a frame; pin_* in, pout_* out), and the edges are
+// pcm_portpatch_in / pcm_portpatch_out: the ports reach the channels one
+// frame later, and leave on the first strobe after the frame completes. The
+// channels' timing inside is the same either way, so is everything between
+// the edges; in_flat is then unused and out_flat zero. PORT_STREAM = 0 (the
+// packed edges) stays for the core's own testbenches.
+//
 // Seven coefficient read ports, one per block, each served by the control
 // plane's coef_bank_ram (one register window per block) or by a
 // coef_flat_reader (non-PS builds, TBs); the core can't tell which:
@@ -69,11 +78,14 @@ module mixer_core
     parameter int GF    = 16,
     parameter int L1    = chain_l1(N_IN, N_BUS, N_OUT),
     parameter int L2    = chain_l2(N_IN, N_BUS, N_OUT),
+    parameter bit PORT_STREAM = 1'b0,   // D3: the ports as streams (pin_*, pout_*)
     localparam int CWI  = (N_IN  > 1) ? $clog2(N_IN)  : 1,
     localparam int CWB  = (N_BUS > 1) ? $clog2(N_BUS) : 1,
     localparam int CWO  = (N_OUT > 1) ? $clog2(N_OUT) : 1,
     localparam int PWI  = $clog2(P_IN + 1),     // a patch entry: 0 = None, 1 .. P
     localparam int PWO  = $clog2(P_OUT + 1),
+    localparam int PCI  = (P_IN  > 1) ? $clog2(P_IN)  : 1,   // a port number
+    localparam int PCO  = (P_OUT > 1) ? $clog2(P_OUT) : 1,
     localparam int DEPTH1 = matrix_passes(N_BUS, (L1 > 0) ? L1 : 1) * N_IN,
     localparam int DEPTH2 = matrix_passes(N_OUT, (L2 > 0) ? L2 : 1) * N_BUS,
     localparam int AW1  = (DEPTH1 > 1) ? $clog2(DEPTH1) : 1,
@@ -85,6 +97,13 @@ module mixer_core
 
     input  logic [P_IN*SW-1:0]   in_flat,       // the I/O ports
     output logic [P_OUT*SW-1:0]  out_flat,
+    // ... or, with PORT_STREAM, the port streams (2.2)
+    input  logic                 pin_valid,
+    input  logic [PCI-1:0]       pin_ch,
+    input  logic [SW-1:0]        pin_data,
+    output logic                 pout_valid,
+    output logic [PCO-1:0]       pout_ch,
+    output logic [SW-1:0]        pout_data,
     output logic                 valid_o,
     output logic                 err_o,
 
@@ -187,10 +206,18 @@ module mixer_core
     logic [SW-1:0]  ai_data, ci_data, ei_data;
 
     // ===== section: inputs =====
-    pcm_patch2stream #(.P (P_IN), .N (N_IN), .SW (SW)) u_in (
-        .mclk (mclk), .rst_n (rst_n), .frame_i (frame_i), .in_flat (in_flat),
-        .coef_addr (in_patch_addr), .coef_swap (in_patch_swap), .coef_data (in_patch_data),
-        .s_valid (a_valid), .s_ch (a_ch), .s_data (a_data));
+    if (PORT_STREAM) begin : g_in_ps
+        pcm_portpatch_in #(.P (P_IN), .N (N_IN), .SW (SW)) u_in (
+            .mclk (mclk), .rst_n (rst_n), .frame_i (frame_i),
+            .p_valid (pin_valid), .p_ch (pin_ch), .p_data (pin_data),
+            .coef_addr (in_patch_addr), .coef_swap (in_patch_swap), .coef_data (in_patch_data),
+            .s_valid (a_valid), .s_ch (a_ch), .s_data (a_data));
+    end else begin : g_in_pk
+        pcm_patch2stream #(.P (P_IN), .N (N_IN), .SW (SW)) u_in (
+            .mclk (mclk), .rst_n (rst_n), .frame_i (frame_i), .in_flat (in_flat),
+            .coef_addr (in_patch_addr), .coef_swap (in_patch_swap), .coef_data (in_patch_data),
+            .s_valid (a_valid), .s_ch (a_ch), .s_data (a_data));
+    end
 
     // insert point [I]
     assign ins_in_send_valid = a_valid;
@@ -275,11 +302,24 @@ module mixer_core
     assign tap_out_data  = f_data;
 
     logic patch_err;
-    pcm_stream2patch #(.N (N_OUT), .P (P_OUT), .SW (SW)) u_out (
-        .mclk (mclk), .rst_n (rst_n),
-        .s_valid (f_valid), .s_ch (f_ch), .s_data (f_data),
-        .coef_addr (out_patch_addr), .coef_swap (out_patch_swap), .coef_data (out_patch_data),
-        .out_flat (out_flat), .valid_o (valid_o), .err_o (patch_err));
+    if (PORT_STREAM) begin : g_out_ps
+        pcm_portpatch_out #(.N (N_OUT), .P (P_OUT), .SW (SW)) u_out (
+            .mclk (mclk), .rst_n (rst_n), .frame_i (frame_i),
+            .s_valid (f_valid), .s_ch (f_ch), .s_data (f_data),
+            .coef_addr (out_patch_addr), .coef_swap (out_patch_swap), .coef_data (out_patch_data),
+            .p_valid (pout_valid), .p_ch (pout_ch), .p_data (pout_data),
+            .valid_o (valid_o), .err_o (patch_err));
+        assign out_flat = '0;
+    end else begin : g_out_pk
+        pcm_stream2patch #(.N (N_OUT), .P (P_OUT), .SW (SW)) u_out (
+            .mclk (mclk), .rst_n (rst_n),
+            .s_valid (f_valid), .s_ch (f_ch), .s_data (f_data),
+            .coef_addr (out_patch_addr), .coef_swap (out_patch_swap), .coef_data (out_patch_data),
+            .out_flat (out_flat), .valid_o (valid_o), .err_o (patch_err));
+        assign pout_valid = 1'b0;
+        assign pout_ch    = '0;
+        assign pout_data  = '0;
+    end
 
     // ----- insert returns on time: the same beats, INS_LAT cycles later -----
     // (the sections' arithmetic, and so every later block, relies on it)

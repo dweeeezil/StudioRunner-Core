@@ -10,13 +10,13 @@
 //   - each window answers on its own port with its own ID and CONFIG:
 //     input matrix and bus matrix (0x4D58_5001, 20 x 20), input / bus /
 //     output levels (0x474E_5001, N = 20, TAP 0 / 1 / 2);
-//   - Phase 15: the patch windows (0x5054_5001; N 20, P 20, DIR 0 / 1, 5-bit
-//     entries); the reset state is a BLANK SLATE (decision CS5): every patch
+//   - Phase 15: the patch windows (0x5054_5001; N 20, P 192 since D3, DIR
+//     0 / 1, 8-bit entries); the reset state is a BLANK SLATE (decision CS5): every patch
 //     entry None, every I/O output silent although the matrices and levels
 //     start at identity and unity;
 //   - after patching identity through the two windows: identity and unity,
 //     except the USB-host channels 0..3 whose input matrix starts all off
-//     (Phase 11, H5); the I/O port map (links in -> io_in, io_out -> links);
+//     (Phase 11, H5); the ports past the channels (20 .. 191) stay silent;
 //   - each window drives ITS block: with the core's input forced to known
 //     samples, one change per window (on channels B = 4 .. 6, which start at
 //     identity), chosen so that a swapped or misrouted window gives a
@@ -31,7 +31,13 @@
 //   - Phase 13: each meter reads its own zone;
 //   - Phase 15: a crossing repatch, input channel B+3 <- port 13 and output
 //     channel B+3 -> port 2 (channel 2 -> None): port 2 carries port 13's
-//     signal, port B+3 goes silent; swapped patch windows give otherwise.
+//     signal, port B+3 goes silent; swapped patch windows give otherwise;
+//   - D3: the pool's far ports: input channel 17 <- port 191 (the last),
+//     output channel 17 -> port 190.
+// D3 (2026-12-22): the ports are 192 port streams; without the pool (this
+// build) the top makes them from io_in and into io_out, packed, so the TB
+// forces io_in and reads io_out as before. The port-stream edges add a frame
+// each way, so the exact-timing waits below have 2 frames more.
 // Phase 11: fpgamixer_top has no Pmod pins any more (decision P1).
 // LF2/LF3 (2026-10-26): the gain/matrix ports are smoothed; the top runs
 // with SMOOTH_K = 2, checks wait until a change has arrived exactly, and the
@@ -73,24 +79,19 @@ module tb_top_windows;
         repeat (SETTLE + INS_FR) @(posedge u_dut.u_core.valid_o);
     endtask
 
-    // ----- known core inputs: in[k] = (k + 1) * 0x010000 -----
-    // Driven at the LINKS' wires, per the channel map (Phase 11): core 0..3 =
-    // link #3 ch 0..3, 4..11 = link #1, 12..19 = link #2. Link #3's ch 4..7
-    // carry a marker that must never reach the core.
-    localparam logic [SW-1:0] MARK = 24'h5A5A5A;
+    // ----- known port inputs: port k = (k + 1) * 0x010000 for the first 20 -----
+    // The ports past them (20 .. 191) carry a marker with their number, which
+    // reaches nothing unless a channel is patched to it (D3).
+    localparam int P = 192;
     logic [N*SW-1:0] stim;
-    logic [8*SW-1:0] l1, l2, l3;
+    logic [P*SW-1:0] ports;
     initial begin
         for (int k = 0; k < N; k++) stim[k*SW +: SW] = SW'((k + 1) * 32'h010000);
         stim[B*SW +: SW] = 24'h400000;       // in B: big enough that /8 is exact
-        for (int c = 0; c < 8; c++) begin
-            l3[c*SW +: SW] = c < NH ? stim[c*SW +: SW] : MARK;
-            l1[c*SW +: SW] = stim[(4 + c)*SW +: SW];
-            l2[c*SW +: SW] = stim[(12 + c)*SW +: SW];
-        end
-        force u_dut.link3_rx = l3;
-        force u_dut.link_rx  = l1;
-        force u_dut.link2_rx = l2;
+        ports = '0;
+        ports[N*SW-1:0] = stim;
+        for (int k = N; k < P; k++) ports[k*SW +: SW] = {8'(k), 16'h5A5A};
+        force u_dut.io_in = ports;
     end
 
     // ----- the frame strobe: exactly one per 256 mclk cycles (2.1) -----
@@ -191,9 +192,9 @@ module tb_top_windows;
         rd(OUTMTR, 32'h000, r); check("output meter ID",      r, 32'h504B_5001);
         rd(OUTMTR, 32'h004, r); check("output meter CONFIG",  r, 32'h1402_1800);
         rd(INPATCH,  32'h000, r); check("input patch ID",      r, 32'h5054_5001);
-        rd(INPATCH,  32'h004, r); check("input patch CONFIG",  r, 32'h1414_0005);
+        rd(INPATCH,  32'h004, r); check("input patch CONFIG",  r, 32'h14C0_0008);
         rd(OUTPATCH, 32'h000, r); check("output patch ID",     r, 32'h5054_5001);
-        rd(OUTPATCH, 32'h004, r); check("output patch CONFIG", r, 32'h1414_0105);
+        rd(OUTPATCH, 32'h004, r); check("output patch CONFIG", r, 32'h14C0_0108);
         rd(INSERT, 32'h000, r); check("insert router ID",     r, 32'h4952_5002);
         rd(INSERT, 32'h004, r); check("insert router CONFIG", r, 32'h0820_0304);  // K 8, S 32, NP 3, KEYED pool 2
         rd(DYNPOOL, 32'h000, r); check("dynamics ID",         r, 32'h4459_5001);
@@ -208,7 +209,7 @@ module tb_top_windows;
         rd(GPOOL,  32'h000, r); check("gain pool ID",         r, 32'h5450_5001);
         rd(GPOOL,  32'h004, r); check("gain pool CONFIG",     r, 32'h2000_1210);  // 32 slots, Q2.16
         rd(TIMECODE, 32'h000, r); check("timecode ID",        r, 32'h5443_5001);
-        rd(TIMECODE, 32'h004, r); check("timecode CONFIG",    r, 32'd20);         // 20 I/O ports
+        rd(TIMECODE, 32'h004, r); check("timecode CONFIG",    r, 32'd192);        // 192 I/O ports (D3)
         rd(TIMECODE, 32'h100, r); check("timecode SOURCE off at reset", r, 32'h0);
 
         $display("-- reset state: a blank slate (CS5): nothing patched, every port silent");
@@ -233,15 +234,11 @@ module tb_top_windows;
             check($sformatf("identity port%0d", k), 32'(u_dut.io_out[k*SW +: SW]),
                   k < NH ? 32'h0 : 32'(stim[k*SW +: SW]));
 
-        $display("-- the I/O port map (Phase 11/15): links in -> io_in, io_out -> links out");
-        check("io_in = the links in port order", 32'(u_dut.io_in == stim), 1);
-        for (int c = 0; c < 8; c++) begin
-            check($sformatf("link #1 out ch%0d", c), 32'(u_dut.link_tx[c*SW +: SW]),
-                  32'(u_dut.io_out[(4 + c)*SW +: SW]));
-            check($sformatf("link #2 out ch%0d", c), 32'(u_dut.link2_tx[c*SW +: SW]),
-                  32'(u_dut.io_out[(12 + c)*SW +: SW]));
-            check($sformatf("link #3 out ch%0d", c), 32'(u_dut.link3_tx[c*SW +: SW]),
-                  c < NH ? 32'(u_dut.io_out[c*SW +: SW]) : 32'h0);
+        $display("-- the ports past the channels (D3): silent out");
+        begin
+            int loud = 0;
+            for (int k = N; k < P; k++) if (u_dut.io_out[k*SW +: SW] != '0) loud++;
+            check("ports 20..191 out silent", 32'(loud), 0);
         end
 
         $display("-- one change per window (channels B = 4 .. 6)");
@@ -297,12 +294,29 @@ module tb_top_windows;
         commit(INPATCH); commit(OUTPATCH);
         exp_out[2]   = stim[13*SW +: SW];               // channel B+3, fed by port 13
         exp_out[B+3] = '0;                              // no channel names port B+3
-        repeat (3 + INS_FR) @(posedge u_dut.u_core.valid_o);   // the input patch: before all three
+        repeat (3 + 2 + INS_FR) @(posedge u_dut.u_core.valid_o);   // the input patch: before all three; D3: + 2
         @(negedge u_dut.mclk);
         for (int k = 0; k < N; k++)
             check($sformatf("repatched port%0d", k), 32'(u_dut.io_out[k*SW +: SW]), 32'(exp_out[k]));
         rd(INPATCH,  lv(B+3), r); check("source[B+3] reads back", r, 32'd14);
         rd(OUTPATCH, lv(B+3), r); check("destination[B+3] reads back", r, 32'd3);
+
+        $display("-- the pool's far ports (D3): in ch 17 <- port 191, out ch 17 -> port 190");
+        wr(INPATCH,  lv(17), 32'd192);                  // port 191 + 1
+        wr(OUTPATCH, lv(17), 32'd191);                  // port 190 + 1
+        commit(INPATCH); commit(OUTPATCH);
+        repeat (3 + 2 + INS_FR) @(posedge u_dut.u_core.valid_o);
+        @(negedge u_dut.mclk);
+        check("port 190 carries port 191", 32'(u_dut.io_out[190*SW +: SW]), 32'(ports[191*SW +: SW]));
+        check("port 17 now silent", 32'(u_dut.io_out[17*SW +: SW]), 32'h0);
+        check("port 191 out silent", 32'(u_dut.io_out[191*SW +: SW]), 32'h0);
+        wr(INPATCH,  lv(17), 32'd18);                   // back to port 17
+        wr(OUTPATCH, lv(17), 32'd18);
+        commit(INPATCH); commit(OUTPATCH);
+        repeat (3 + 2 + INS_FR) @(posedge u_dut.u_core.valid_o);
+        @(negedge u_dut.mclk);
+        check("port 17 back", 32'(u_dut.io_out[17*SW +: SW]), 32'(exp_out[17]));
+        check("port 190 silent again", 32'(u_dut.io_out[190*SW +: SW]), 32'h0);
 
         $display("-- the GAIN registers read back");
         rd(INLVL,  lv(B), r);       check("input level B",    r, 32'h0000_8000);
@@ -366,15 +380,15 @@ module tb_top_windows;
 
         $display("-- the timecode display (2026-11-18): SOURCE picks the I/O port, the audio doesn't notice");
         exp_out[13] = 24'h1C_0000;                       // the EQ's shelf, above
-        wr(TIMECODE, 32'h100, 32'd8);                    // port 7 (link #1 ch 3)
+        wr(TIMECODE, 32'h100, 32'd8);                    // port 7
         repeat (4) @(posedge u_dut.u_core.valid_o);
         @(negedge u_dut.mclk);
         check("timecode hears port 7", 32'(u_dut.u_timecode_regs.sample), 32'(stim[7*SW +: SW]));
-        wr(TIMECODE, 32'h100, 32'd20);                   // port 19, the last (link #2 ch 7)
+        wr(TIMECODE, 32'h100, 32'd20);                   // port 19
         repeat (4) @(posedge u_dut.u_core.valid_o);
         @(negedge u_dut.mclk);
         check("timecode hears port 19", 32'(u_dut.u_timecode_regs.sample), 32'(stim[19*SW +: SW]));
-        wr(TIMECODE, 32'h100, 32'd1);                    // port 0, the first (link #3 ch 0)
+        wr(TIMECODE, 32'h100, 32'd1);                    // port 0, the first
         repeat (4) @(posedge u_dut.u_core.valid_o);
         @(negedge u_dut.mclk);
         check("timecode hears port 0", 32'(u_dut.u_timecode_regs.sample), 32'(stim[0*SW +: SW]));

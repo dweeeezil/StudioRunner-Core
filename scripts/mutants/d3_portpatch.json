@@ -1,0 +1,80 @@
+[
+ {
+  "name": "in: reads the bank being written",
+  "file": "src/rtl/pcm_portpatch_in.sv",
+  "old": "assign picked = mem[{~wb, PCW'(coef_data - 1'b1)}];",
+  "new": "assign picked = mem[{wb, PCW'(coef_data - 1'b1)}];"
+ },
+ {
+  "name": "in: banks never swap",
+  "file": "src/rtl/pcm_portpatch_in.sv",
+  "old": "                wb     <= ~wb;\n",
+  "new": ""
+ },
+ {
+  "name": "in: entries past P not silent",
+  "file": "src/rtl/pcm_portpatch_in.sv",
+  "old": "assign named  = (coef_data != '0) && (int'(coef_data) <= P);",
+  "new": "assign named  = (coef_data != '0);"
+ },
+ {
+  "name": "in: None not silent",
+  "file": "src/rtl/pcm_portpatch_in.sv",
+  "old": "assign named  = (coef_data != '0) && (int'(coef_data) <= P);",
+  "new": "assign named  = (int'(coef_data) <= P);"
+ },
+ {
+  "name": "in: port off by one",
+  "file": "src/rtl/pcm_portpatch_in.sv",
+  "old": "assign picked = mem[{~wb, PCW'(coef_data - 1'b1)}];",
+  "new": "assign picked = mem[{~wb, PCW'(coef_data)}];"
+ },
+ {
+  "name": "out: a strobe with no frame resends the last",
+  "file": "src/rtl/pcm_portpatch_out.sv",
+  "old": "                zero <= !(rdy || done_now);\n",
+  "new": "                zero <= 1'b0;\n"
+ },
+ {
+  "name": "out: a frame completing on the strobe edge waits",
+  "file": "src/rtl/pcm_portpatch_out.sv",
+  "old": "                zero <= !(rdy || done_now);\n                ob   <= done_now ? bk : rdy_b;",
+  "new": "                zero <= !rdy;\n                ob   <= rdy_b;"
+ },
+ {
+  "name": "out: flags not cleared when a frame opens",
+  "file": "src/rtl/pcm_portpatch_out.sv",
+  "old": "named[~wb] <= dest_ok ? (P'(1) << dest) : '0;",
+  "new": "named[~wb] <= named[~wb] | (dest_ok ? (P'(1) << dest) : '0);"
+ },
+ {
+  "name": "out: channel 0 written to the old bank",
+  "file": "src/rtl/pcm_portpatch_out.sv",
+  "old": "assign bk       = (c1 == '0) ? ~wb : wb;",
+  "new": "assign bk       = wb;"
+ },
+ {
+  "name": "out: one port short",
+  "file": "src/rtl/pcm_portpatch_out.sv",
+  "old": "if (int'(pcnt) == P - 1) bact <= 1'b0;",
+  "new": "if (int'(pcnt) == P - 2) bact <= 1'b0;"
+ },
+ {
+  "name": "out: unnamed ports carry old samples",
+  "file": "src/rtl/pcm_portpatch_out.sv",
+  "old": "p_data <= (!zero && named[ob][pcnt[PCW-1:0]]) ? mem",
+  "new": "p_data <= (!zero) ? mem"
+ },
+ {
+  "name": "out: entries past P land somewhere",
+  "file": "src/rtl/pcm_portpatch_out.sv",
+  "old": "assign dest_ok = (coef_data != '0) && (int'(coef_data) <= P);",
+  "new": "assign dest_ok = (coef_data != '0);"
+ },
+ {
+  "name": "out: no valid_o",
+  "file": "src/rtl/pcm_portpatch_out.sv",
+  "old": "                    valid_o <= 1'b1;\n",
+  "new": ""
+ }
+]

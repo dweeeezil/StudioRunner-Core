@@ -50,6 +50,7 @@ There are four kinds of block:
 | Platform | `scripts/create_project.tcl` | the PS block design, the address map, scoped constraint files |
 | (archived) | `src/archive/rtl/i2s_port.sv` (+ `i2s_receiver`, `i2s_transmitter`, `i2s_clock_divider`, `oddr_out`) | the Pmod I2S2 front door, Phases 1–10; **removed in Phase 11 H.3** (decision P1), kept for reference (`src/archive/README.md`) |
 | Front door | `src/rtl/pcm_link.sv` (+ `async_fifo`) | PS ↔ PL link, PL half: AMD Audio Formatter AXI4-Stream audio ↔ PCM contract, up to 8 ch each way; its only clock crossing is two `async_fifo`s. Knows nothing about USB/AVB (Phase 8: `phase8_status_2026-09-25.md`). **Three instances:** `u_link` (link #1, used by USB device mode), `u_link2` (link #2, `INCLUDE_LINK2`, P9.5, for AVB) and `u_link3` (link #3, `INCLUDE_LINK3`, Phase 11 H.3, for USB host mode: formatter at 0x8012_0000, status window at 0x8000_C000), identical, each with its own formatter and status window |
+| Front door (D3, built 2026-12-22; in the top since stage 2) | `src/rtl/pcm_pool_link.sv` (+ two `async_fifo`s) + `constraints/pcm_pool_link.xdc` | the port pool's PL half, replacing the three `pcm_link`s and their formatters (`discovery_proposal_2026-12-15.md` §15): one AXI4 master (128 bits) between two rings in DDR (§2.3) and the port streams (§2.2), P = 192 each way. Into the core: ring frame f + 2 fetched on strobe f, then zeroed in the ring; a frame not fetched in time is zeros (`late`), one that arrives after its strobe is dropped (`stale`), a frame it can't fetch is zeroed all the same. Out of the core: whole frames by their port-0 frame number. A frame count, an interrupt every K strobes, counters. Crossings: the two FIFOs, the frame count (Gray), `enable` (2FF), four event toggles; scoped XDC. TB `tb_pcm_pool_link` (XSim target `pool`), mutants `scripts/mutants/d3_pool_link.json` |
 | Front door (Linux half of a link) | `yocto/meta-fpgamixer/recipes-kernel/fpgamixer-link-card/` + the card nodes in `recipes-bsp/device-tree/files/system-user.dtsi` | the ASoC machine driver that makes a formatter an ALSA card; **one DT node per link**, the card name from `fpgamixer,card-name` (default `FPGAmixerLink` = link #1; link #2 = `FPGAmixerLink2`, P9.5) |
 | Generic | `src/rtl/async_fifo.sv` + `constraints/async_fifo.xdc` | dual-clock FIFO; XDC scoped to the module like `coef_bank_handoff.xdc` |
 | Platform (image) | `yocto/meta-fpgamixer/recipes-kernel/`, `recipes-apps/fpgamixer-usb-gadget` | kernel fragments (USB device mode; since P9.6 CBS + ETF); the UAC2 gadget (USB front door, Linux half) |
@@ -86,7 +87,9 @@ There are four kinds of block:
 | Control plane (binding) | `src/rtl/gain_regs_axil.sv` | Phase 12: a gain stage's window (ID `0x474E_5001`; CONFIG = N, **TAP** (0 input, 1 bus, 2 output), width, frac; `GAIN[c]` at 0x100 + 4c) over the same two generic parts, bank N × 1 on one lane. Three instances: `u_inlvl_regs`, `u_buslvl_regs`, `u_outlvl_regs` |
 | Simulation | `src/sim/ps_sys_wrapper_stub.sv` | the BD wrapper's stand-in for a PS build without links or media clock: five AXI4-Lite master BFMs + `ctrl_aclk`/`ctrl_aresetn`, so `tb_top_windows` checks the real top's window wiring. Excluded from the Vivado project |
 | Control plane (generic) | `src/rtl/axil_stat_window.sv` | read-only AXI4-Lite status window, same header; its words arrive through a `coef_bank_handoff` used in reverse (block clock → AXI clock) |
-| Control plane (binding) | `src/rtl/pcm_link_stat_regs.sv` | a `pcm_link`'s counters and fill watermarks (ID `0x4C4B_5001`); one instance per link (`u_link_stat`, `u_link2_stat`) |
+| Control plane (binding, D3) | `src/rtl/pcm_pool_regs_axil.sv` | the pool link's two windows, both `axil_reg_window` (everything is on `aclk`): `poolctl` 0x8001_6000 (ID `0x5043_5001`; ENABLE, the two ring bases, RING_LOG2, IRQ_PERIOD; STATE), for the driver only, and `poolstat` 0x8001_7000 (ID `0x5053_5001`; the frame counter, RX_NEXT, TX_LAST and the free-running counters), read-only for the bridges and tools. CONFIG = P, the frame stride and LEAD. TB `tb_pcm_pool_regs` |
+| PCM core (generic, D3) | `src/rtl/pcm_portpatch_in.sv`, `src/rtl/pcm_portpatch_out.sv` | the core's edges on the port streams (§2.2), chosen by `mixer_core`'s `PORT_STREAM`: the input patch from a stream of P ports (two banks, one frame later), the output patch into one (sent on the first strobe after the frame completes, zeros if none). The channel sides and timing are `pcm_patch2stream` / `pcm_stream2patch`'s. TB `tb_pcm_portpatch` (XSim target `portpatch`), mutants `scripts/mutants/d3_portpatch.json` |
+| Control plane (binding, until D3) | `src/rtl/pcm_link_stat_regs.sv` | a `pcm_link`'s counters and fill watermarks (ID `0x4C4B_5001`); one instance per link (`u_link_stat`, `u_link2_stat`) |
 | Control plane (software) | `tools/mixer_hw.py` | `RegWindow` (any window), `MatrixHW` (dB gains; windows `matrix` and, since Phase 12, `busmatrix`), `GainHW` (Phase 12: per-channel dB levels; `InputLevelHW` / `BusLevelHW` / `OutputLevelHW` check the TAP; windows `inlevel`, `buslevel`, `outlevel`), `PeakHW` (Phase 13: SNAP + read; `InputMeterHW` / `BusMeterHW` / `OutputMeterHW` check the TAP; windows `inmeter`, `busmeter`, `outmeter`; `mixer_hw.py meter`), `WindowAbsent` (the device-tree guard's refusal), `PatchHW` (Phase 15: `InputPatchHW` / `OutputPatchHW` check the DIR; windows `inpatch`, `outpatch`, together = `PATCH`; `mixer_hw.py patch`), **`IO_PORTS`** (the I/O port map's labels, an explicit copy of `fpgamixer_top`'s, checked against the patch windows' port count), `LinkStatHW` (windows `linkstat` and `linkstat2`; `mixer_hw.py link` / `link2`), `MediaClockHW` (ppm vs gPTP, `mixer_hw.py mclk`), `MediaClockSteerHW` (ppm ↔ RATE, `mixer_hw.py steer`), `WINDOWS` (address map) |
 | Control plane (software) | `tools/osc_mixer_server.py` | OSC ↔ state tree; zone → `Backend` table (`BACKENDS`) |
 | Test tooling (hardening) | `tools/loopback_null_test.py`, `tools/osc_stress.py`, `tools/fpgamixer_health.sh` (+ `mixer_hw.py health`) | 2026-10-10 (`hardening_status_2026-10-10.md`): the bit-exact loopback check on the Mac (every sample of a known sequence: errors, slips, latency), the control-plane stress that never touches a protected path, the board's health summary (`fpgamixer-health`). They only use the OSC protocol, the audio devices and the windows' read side |
@@ -144,6 +147,40 @@ Boundary converters (generic, P9.A2): **`pcm_pack2stream`** captures the packed 
 
 **Since Phase 15 this is the I/O port map, not the channel map:** the core's packed sides are the I/O ports below, and the patch (OSC `source` / `destination`, entry = port + 1) says which port each core channel uses; PS builds start with nothing patched (CS5). Until then core channel k *was* port k, which is what the rest of this paragraph describes (read "port" for "ch"). Today's map (platform layer, `fpgamixer_top`, since Phase 8; grown in P9.5; **ch0–3 changed in Phase 11 H.3**): **ch0–ch3 = PS↔PL link #3 channels 0–3** (card `FPGAmixerLink3`, the USB host front door: the MOTU M2 uses 0–1; link #3's channels 4–7 aren't connected, in reads nothing and out sends silence). They were the Pmods (JB_L, JB_R, JC_L, JC_R) until then; the M2 took their slots on purpose (it *is* the board's analog I/O now), and their input-matrix crosspoints start all off (H5). **ch4–ch11 = PS↔PL link #1 channels 0–7** (in = what Linux plays into the link, e.g. the Mac's USB outputs 1–8; out = what Linux records), **ch12–ch19 = link #2 channels 0–7** (card `FPGAmixerLink2`, the AVB front door's; P9.5). The map is the concatenation `{link2, link, link3[0:3]}`. **New channels are appended, never interleaved**, so saved crosspoint indices keep their meaning as the core grows. Without a link (non-PS builds; link #2 also in `phase8` builds) its channels read as silence; the core is **20 × 20 in every build**: since Phase 12, 20 inputs → 20 buses → 20 outputs, with levels on all three (4 + 4 matrix lanes + 3 gain DSPs, D = 249; the single matrix was 2 lanes, D = 227).
 
+### 2.2 Port stream contract (front door ↔ core, since D3, 2026-12-22)
+
+Decided with D3 (`discovery_proposal_2026-12-15.md` §15). With the pool of 192 ports, the I/O ports no longer cross between the front door and the core as one packed vector: that would take 4,608 bits, plus multiplexers as wide, each way. They cross as a **stream of ports**. It's the PCM stream contract of §2.1 with these definitions:
+
+| Signal | Definition |
+|---|---|
+| `clk`, `rst_n`, `frame` | as §2.1 |
+| `s_valid`, `s_data` | as §2.1 |
+| `s_ch` | the **port** number, 0 … P−1, `$clog2(P)` bits. Port *p* is OSC/devd port *p* + 1, and slot *p* of a frame in the ring (§2.3) |
+
+Rules:
+
+- **Every port exactly once per frame, ascending,** as for channels. A port that carries nothing carries zeros; it isn't skipped.
+- **Into the core** (the link's output): the frame for strobe *f* is delivered in the cycles after strobe *f*, with stated first and last beats (`pcm_pool_link`: 1 … P). A frame Linux didn't supply in time is all zeros: the same rule as `pcm_link`'s underrun, never stale or partial samples.
+- **Out of the core** (the link's input): the producer is the output patch. Its frames may cross strobes (§2.1, LF1). The link reads the frame number at the port-0 beat.
+- **Neither side knows the other's internals:** the link doesn't know about channels or the patch; the core doesn't know about DMA, rings or devices. A listener on the input ports (timecode) attaches to the stream, never to the link.
+- **The core's edges** (`mixer_core` with `PORT_STREAM`, D3 stage 2):
+  - **In:** `pcm_portpatch_in` keeps the frame's ports in one bank of a two-bank memory. On the next strobe, the channel reads take their ports from it. So a port reaches the channels **one frame later** than the packed contract did (21 µs). The channel stream's timing is unchanged (`pcm_patch2stream`'s: first beat 2, last N + 1), so nothing after it sees a difference.
+  - **Out:** `pcm_portpatch_out` collects a frame of output channels into one bank. It sends that frame as the port stream on the **first strobe after it completes**, port *p* in cycle *p* + 1 after the strobe. That includes a frame whose last write lands on the strobe's own edge. A strobe with no completed frame sends P zero beats. A port no channel names is zero.
+  - The two banks never collide while N + P + 3 ≤ 256 (checked at elaboration: up to 60 output channels at P = 192).
+- **Without the pool** (non-pool builds and the top-level TBs), the top makes the port streams from a packed `io_in` and into a packed `io_out` with `pcm_pack2stream` / `pcm_stream2pack`. In hardware both are silent.
+
+### 2.3 The pool rings (PL ↔ Linux, since D3)
+
+How the PL half and the Linux half of the pool link meet. The Linux side is `fpgamixer-pool` and `libpcmpool`.
+
+- **Two rings in DDR,** one per direction, each `R` = 2^n frames. A frame is 256 slots of 4 bytes (1 KB, aligned to 1 KB); slot *p* is port *p*, and slots P … 255 are unused. Frame *f* is at `base + (f mod R) × 1024`.
+- **A sample is a little-endian int32 holding the 24-bit sample, sign-extended** (ALSA's S24_LE in 32 bits). The PL ignores the top byte when it reads, and sign-extends when it writes.
+- **The frame counter** `FRAMES` counts strobes (32 bits, wraps). The PL fetches ring frame `FRAMES + 2` into the core shortly after each strobe. It then writes zeros over that ring frame, so a frame nobody wrote in time is silence. It reports the next frame it will fetch (`RX_NEXT`) and the last output frame whose write completed (`TX_LAST`).
+  - Linux writes frame *g* only while `RX_NEXT` < *g* − 1, which leaves a margin of a frame, and *g* < `RX_NEXT` + `R`, so it never overwrites a frame the PL hasn't fetched yet.
+  - Linux reads frame *g* once `TX_LAST` ≥ *g*.
+- **The driver zeroes both rings before it enables the link.** The link fetches the first two frames at once, before any bridge can write them.
+- **Each bridge writes and reads only its own ports' slots,** so the ports of every device are aligned to the sample, and nothing has to coordinate the bridges.
+
 ---
 
 ## 3. Coefficient contract (core ← control plane)
@@ -185,10 +222,10 @@ Every tunable core block exposes its parameters as one flat **coefficient port**
 | Window | Block | Since |
 |---|---|---|
 | 0x8000_0000 | input matrix (`u_regs` / `u_core`), 12 × 12 since Phase 8, **20 × 20 since P9.5**; input → output until Phase 12, **input → bus since** (zone `inputMatrix`) | Phase 5 |
-| 0x8000_1000 | PS↔PL link status (`u_link_stat`, read-only, ID `0x4C4B_5001`) | Phase 8 |
+| 0x8000_1000 | PS↔PL link status (`u_link_stat`, read-only, ID `0x4C4B_5001`). **Gone since D3** (unused) | Phase 8 |
 | 0x8000_2000 | media-clock meter (`u_mclk_stat`, read-only, ID `0x4D43_5001`): `mclk` vs the gPTP 1PPS; `phase9` builds | Phase 9 (P9.3) |
 | 0x8000_3000 | media-clock steering (`u_mclk_ctrl`, read/write, ID `0x4D53_5001`): the rate for the MMCM's fine phase shift; `phase9` builds | Phase 9 (P9.4b) |
-| 0x8000_4000 | PS↔PL **link #2** status (`u_link2_stat`, read-only, ID `0x4C4B_5001`, the same binding as link #1); `phase9` builds | Phase 9 (P9.5) |
+| 0x8000_4000 | PS↔PL **link #2** status (`u_link2_stat`, read-only, ID `0x4C4B_5001`, the same binding as link #1). **Gone since D3** (unused) | Phase 9 (P9.5) |
 | 0x8000_5000 | bus matrix (`u_busmx_regs`, `matrix_regs_axil`, ID `0x4D58_5001`, N_BUS → N_OUT; zone `busMatrix`); every PS build (`M_AXI_BUSMX`) | Phase 12 |
 | 0x8000_6000 | input levels (`u_inlvl_regs`, `gain_regs_axil`, ID `0x474E_5001`, TAP 0; zone `inputChannel`); every PS build (`M_AXI_INLVL`) | Phase 12 |
 | 0x8000_7000 | bus levels (`u_buslvl_regs`, TAP 1; zone `busChannel`; `M_AXI_BUSLVL`) | Phase 12 |
@@ -196,7 +233,7 @@ Every tunable core block exposes its parameters as one flat **coefficient port**
 | 0x8000_9000 | input peak meter (`u_inmtr_regs`, `peak_regs_axil`, ID `0x504B_5001`, TAP 0; tap `tap_in`; `M_AXI_INMTR`); every PS build | Phase 13 |
 | 0x8000_A000 | bus peak meter (`u_busmtr_regs`, TAP 1; `M_AXI_BUSMTR`) | Phase 13 |
 | 0x8000_B000 | output peak meter (`u_outmtr_regs`, TAP 2; `M_AXI_OUTMTR`) | Phase 13 |
-| 0x8000_C000 | PS↔PL **link #3** status (`u_link3_stat`, read-only, ID `0x4C4B_5001`, the same binding as links #1/#2; on `ctrl_smc` M15 until Phase 15, now on **`ctrl_smc2`**, the second control SmartConnect cascaded from that master: same address and port); `phase9` builds | Phase 11 (H.3) |
+| 0x8000_C000 | PS↔PL **link #3** status (`u_link3_stat`, read-only, ID `0x4C4B_5001`, the same binding as links #1/#2; on `ctrl_smc` M15 until Phase 15, then on **`ctrl_smc2`**, the second control SmartConnect cascaded from that master). **Gone since D3** (unused) | Phase 11 (H.3) |
 | 0x8000_D000 | input patch (`u_inpatch_regs`, `patch_regs_axil`, ID `0x5054_5001`, DIR 0; zone `inputChannel`, module `source`; `M_AXI_INPATCH`); every PS build, behind the second SmartConnect (BD: Phase 15 step 3) | Phase 15 |
 | 0x8000_E000 | output patch (`u_outpatch_regs`, DIR 1; zone `outputChannel`, module `destination`; `M_AXI_OUTPATCH`) | Phase 15 |
 | 0x8000_F000 | insert router tables (`u_insert_regs`, `insert_router_regs_axil`, ID `0x4952_5001`; rev 2 `0x4952_5002` adds the dynamics KEY table, in progress; `M_AXI_INSERT`, `ctrl_smc2`) | LF8 |
@@ -205,9 +242,11 @@ Every tunable core block exposes its parameters as one flat **coefficient port**
 | 0x8001_2000 (8 KB) | pool 1, EQ (`u_eqpool_regs`, library `lib_svf_eq_regs_axil`, ID `0x4551_5001`; zone `eq`; `M_AXI_EQPOOL`) | 2026-11-17 |
 | 0x8001_4000 | pool 2, dynamics (`u_dynpool_regs`, library `lib_dynamics_regs_axil`, ID `0x4459_5001`; zone `dyn`; `M_AXI_DYNPOOL`): **in progress** | 2026-11-22 |
 | 0x8001_5000 | dynamics gain-reduction meters (`u_dynmtr_regs`, `peak_regs_axil`, ID `0x504B_5001`; `M_AXI_DYNMTR`): **in progress** | 2026-11-22 |
-| 0x8010_0000 (64K) | AMD Audio Formatter #1 registers (`link_formatter`, card `FPGAmixerLink`): **driver-owned** (`xlnx_formatter_pcm`), not a self-describing window; software never maps it | Phase 8 |
-| 0x8011_0000 (64K) | AMD Audio Formatter #2 registers (`link2_formatter`, card `FPGAmixerLink2`): driver-owned, as #1; `phase9` builds | Phase 9 (P9.5) |
-| 0x8012_0000 (64K) | AMD Audio Formatter #3 registers (`link3_formatter`, card `FPGAmixerLink3`, the USB host front door): driver-owned, as #1; SmartConnect M14; `phase9` builds | Phase 11 (H.3) |
+| 0x8001_6000 | the pool link's controls (`u_pool_regs`, `pcm_pool_regs_axil`, ID `0x5043_5001`; `M_AXI_POOLCTL`, `ctrl_smc2`): **for the driver only**; `phase9` builds | D3 |
+| 0x8001_7000 | the pool link's status (`u_pool_regs`, ID `0x5053_5001`; `M_AXI_POOLSTAT`, `ctrl_smc2`): read-only, the bridges and tools may map it; `phase9` builds | D3 |
+| 0x8010_0000 (64K) | AMD Audio Formatter #1 registers (`link_formatter`, card `FPGAmixerLink`): **driver-owned** (`xlnx_formatter_pcm`), not a self-describing window; software never maps it. **Gone since D3** (the formatters and `link_dma_smc` left the BD; the pool's DMA goes through `pool_dma_smc` into HPC0) | Phase 8 |
+| 0x8011_0000 (64K) | AMD Audio Formatter #2 registers (`link2_formatter`, card `FPGAmixerLink2`): driver-owned, as #1. **Gone since D3** | Phase 9 (P9.5) |
+| 0x8012_0000 (64K) | AMD Audio Formatter #3 registers (`link3_formatter`, card `FPGAmixerLink3`, the USB host front door): driver-owned, as #1. **Gone since D3** | Phase 11 (H.3) |
 
 Driver-owned devices go at 0x801x_xxxx, so the 0x8000_x000 range stays for windows with the ID/CONFIG header.
 

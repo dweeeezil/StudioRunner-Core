@@ -6,11 +6,10 @@
 //
 //   sysclk -> audio_clocking -> mclk, rst_n, frame  (shared by everything)
 //
-//   PS (Audio Formatter #3) <-> pcm_link u_link3 <-> port 0..3 ----.  (Phase 11: the
-//                                     USB-host interface, e.g. the MOTU M2)
-//   PS (Audio Formatter #1) <-> pcm_link u_link  <-> port 4..11 ---+-> mixer_core
-//   PS (Audio Formatter #2) <-> pcm_link u_link2 <-> port 12..19 --'   u_core
-//   (ports 0..3 were the Pmod I2S2 modules on JB/JC until Phase 11, decision P1)
+//   DDR rings <-DMA (S_AXI_POOL -> HPC0)-> pcm_pool_link u_pool <-> 192 ports each
+//   way, as port streams (D3, 2026-12-22) <-> mixer_core u_core (its port-stream
+//   edges). Linux hands the ports out (devd), so nothing here says which
+//   device a port is. (Until D3: three Audio Formatters + pcm_link, 20 ports.)
 //                    (Phase 12: 20 in -> levels -> input matrix -> 20 buses
 //                     -> levels -> bus matrix -> levels -> 20 out;
 //                     Phase 15: between the input and output patch, which
@@ -30,15 +29,14 @@
 //                  lib_template_regs_axil u_gpool_regs (the gain pool);
 //                  M_AXI_EQPOOL (8 KB) -> lib_svf_eq_regs_axil u_eqpool_regs (the EQ)
 //                  M_AXI_TIMECODE -> timecode_regs_axil u_timecode_regs (LTC from
-//                  one I/O port: a listener on io_in, nothing goes back)
+//                  one I/O port: a listener on the input port stream, nothing goes back)
 //                  (without the PS: coef_flat_readers over the reset banks;
 //                  no inserts)
 //   inserts (LF8): the core's insert ports -> insert_router u_router ->
 //                  pools (pool 0: lib_template u_pool_gain, 32 slots;
 //                  pool 1: lib_svf_eq u_pool_eq, 32 slots x 8 bands)
-//                  (INCLUDE_LINK): PS -> M_AXI_LINKSTAT -> pcm_link_stat_regs
-//                  (INCLUDE_LINK2): PS -> M_AXI_LINK2STAT -> pcm_link_stat_regs
-//                  (INCLUDE_LINK3): PS -> M_AXI_LINK3STAT -> pcm_link_stat_regs
+//                  (INCLUDE_POOL, D3): M_AXI_POOLCTL / M_AXI_POOLSTAT ->
+//                  pcm_pool_regs_axil u_pool_regs; the pool's interrupt -> pool_irq
 //   platform (INCLUDE_MCLK, phase9): PS tsu_timer_cnt[45] (1PPS) ->
 //                  media_clock_meter -> media_clock_stat_regs <- M_AXI_MCLKSTAT
 //
@@ -51,11 +49,10 @@
 //   - where the coefficients come from: the PS (INCLUDE_PS builds), or the
 //     reset banks tied on directly (non-PS projects and the Icarus/XSim
 //     integration TBs);
-//   - whether the PS<->PL links exist (INCLUDE_LINK, phase8 builds; link #2,
-//     INCLUDE_LINK2, phase9 builds: the AVB front door's PL half; link #3,
-//     INCLUDE_LINK3, phase9 builds since Phase 11: the USB-host front door's).
-//     Without a link its ports read as silence, so the core has 20 ports and
-//     20 x 20 x 20 channels in every build.
+//   - whether the port pool exists (INCLUDE_POOL, phase9 builds since D3).
+//     Without it the port streams come from / go to io_in / io_out, packed
+//     (silence in hardware; the top-level TBs force io_in and read io_out),
+//     so every build has P = 192 ports and 20 x 20 x 20 channels.
 //
 // Phase 11 (decision P1): the Pmod I2S2 front doors are gone, with their pins,
 // their codec timing constraints and the frame strobe they provided (now
@@ -77,11 +74,9 @@ module fpgamixer_top #(
     input  logic sysclk        // 25 MHz PL ref, pin E12 (LVCMOS18)
 );
 
-    localparam int N_LINK3 = 8;             // PS<->PL link #3 (USB host), each way
-    localparam int N_HOST  = 4;             // ... of which core channels 0..3 (the Pmods' slots)
-    localparam int N_LINK  = 8;             // PS<->PL link #1 (USB), each way
-    localparam int N_LINK2 = 8;             // PS<->PL link #2 (AVB), each way
-    localparam int P  = N_HOST + N_LINK + N_LINK2;  // I/O ports in = out (20)
+    localparam int P  = 192;   // I/O ports in = out: the port pool (D3, U19)
+    localparam int PCW = $clog2(P);         // a port number
+    localparam int N_HOST = 4; // channels 0..3 start with their input matrix off (H5, below)
     localparam int N  = 20;    // core channels in = out: the maximum the runtime
                                // counts reach (Phase 15, CS6); no longer = P
     localparam int PW = $clog2(P + 1);      // a patch entry: 0 = None, port + 1
@@ -108,31 +103,27 @@ module fpgamixer_top #(
     assign ps_incdec = 1'b0;
 `endif
 
-    // ----- PS<->PL link front doors (PCM side) -----
-    logic [N_LINK*SW-1:0]  link_rx,  link_tx;   // rx = into the core, from the PS
-    logic [N_LINK2*SW-1:0] link2_rx, link2_tx;
-    logic [N_LINK3*SW-1:0] link3_rx, link3_tx;
-
-    // ----- I/O port map (port 0 at the LSB) -----
-    // Since Phase 15 the core's packed sides are the I/O PORTS, and its input /
-    // output patch says which port each channel uses (OSC "source" /
-    // "destination" = port + 1, 0 = None). Ports, the same numbers each way:
-    //   port 0..3   = link #3 channels 0..3 (Phase 11: the USB-host front door,
-    //                 card FPGAmixerLink3; the MOTU M2 uses 0..1): "Analog 1-4".
-    //                 Link #3's channels 4..7 are not ports: dropped in, zero out.
-    //                 (Until Phase 11: the Pmods, JB_L, JB_R, JC_L, JC_R.)
-    //   port 4..11  = link #1 channels 0..7: in = what the PS plays (USB: the
-    //                 Mac's outputs 1-8), out = what the PS records: "USB 1-8"
-    //   port 12..19 = link #2 channels 0..7 (Phase 9, P9.5: the AVB front door's
-    //                 ALSA card FPGAmixerLink2): "AVB 1-8"
-    // New ports are appended, never interleaved, so stored patch entries keep
-    // their meaning. The server's copy of this table, with the labels, is
-    // tools/mixer_hw.py IO_PORTS.
+    // ----- the I/O ports: two port streams (D3; architecture_modules.md 2.2) -----
+    // Port p is the beat with s_ch = p, every port once a frame. Which device
+    // a port belongs to is Linux's (devd hands out blocks of the pool), so
+    // nothing here names a port. Into the core (pin_*) the beats of a frame
+    // come in the cycles after its strobe; out of it (pout_*) the same.
+    logic           pin_valid, pout_valid;
+    logic [PCW-1:0] pin_ch,    pout_ch;
+    logic [SW-1:0]  pin_data,  pout_data;
+`ifndef INCLUDE_POOL
+    // No pool: the ports are packed vectors, silent in hardware, which the
+    // top-level TBs force (io_in) and read (io_out), port p at [p*SW +: SW].
     logic [P*SW-1:0] io_in, io_out;
-    logic [N_HOST*SW-1:0] host_tx;
-    assign io_in = { link2_rx, link_rx, link3_rx[N_HOST*SW-1:0] };
-    assign { link2_tx, link_tx, host_tx } = io_out;
-    assign link3_tx = { {(N_LINK3 - N_HOST)*SW{1'b0}}, host_tx };
+    assign io_in = '0;
+    pcm_pack2stream #(.N (P), .SW (SW)) u_io_in (
+        .mclk (mclk), .rst_n (rst_n), .frame_i (frame), .in_flat (io_in),
+        .s_valid (pin_valid), .s_ch (pin_ch), .s_data (pin_data));
+    pcm_stream2pack #(.N (P), .SW (SW)) u_io_out (
+        .mclk (mclk), .rst_n (rst_n), .frame_i (frame),
+        .s_valid (pout_valid), .s_ch (pout_ch), .s_data (pout_data),
+        .out_flat (io_out), .valid_o (), .err_o ());
+`endif
 
     // ----- Buses (Phase 12, decision L2): one per output -----
     // With the bus matrix at identity, bus k feeds output k, so input -> bus k
@@ -457,49 +448,37 @@ module fpgamixer_top #(
     logic        dym_bvalid, dym_bready, dym_arvalid, dym_arready;
     logic        dym_rvalid, dym_rready;
 
-`ifdef INCLUDE_LINK
-    // Link: formatter streams (pl_clk0) and the status window's AXI4-Lite port
-    logic [31:0] mm2s_tdata, s2mm_tdata;
-    logic [7:0]  mm2s_tid,   s2mm_tid;
-    logic        mm2s_tvalid, mm2s_tready, s2mm_tvalid, s2mm_tready;
+`ifdef INCLUDE_POOL
+    // The port pool (D3): its DMA master (S_AXI_POOL, into HPC0), its two
+    // windows (M_AXI_POOLCTL 0x8001_6000 plc_*, M_AXI_POOLSTAT 0x8001_7000
+    // pls_*) and its interrupt
+    localparam int PAW = 49;
+    logic [PAW-1:0] pl_araddr, pl_awaddr;
+    logic [7:0]     pl_arlen, pl_awlen;
+    logic [2:0]     pl_arsize, pl_awsize, pl_arprot, pl_awprot;
+    logic [1:0]     pl_arburst, pl_awburst, pl_rresp, pl_bresp;
+    logic [3:0]     pl_arcache, pl_awcache;
+    logic           pl_arvalid, pl_arready, pl_rlast, pl_rvalid, pl_rready;
+    logic           pl_awvalid, pl_awready, pl_wlast, pl_wvalid, pl_wready;
+    logic           pl_bvalid, pl_bready;
+    logic [127:0]   pl_rdata, pl_wdata;
+    logic [15:0]    pl_wstrb;
+    logic           pool_irq;
 
-    logic [31:0] stat_awaddr, stat_araddr, stat_wdata, stat_rdata;
-    logic [2:0]  stat_awprot, stat_arprot;
-    logic [3:0]  stat_wstrb;
-    logic [1:0]  stat_bresp, stat_rresp;
-    logic        stat_awvalid, stat_awready, stat_wvalid, stat_wready;
-    logic        stat_bvalid, stat_bready, stat_arvalid, stat_arready;
-    logic        stat_rvalid, stat_rready;
-`endif
-
-`ifdef INCLUDE_LINK2
-    // Link #2 (Phase 9, P9.5): the same set of ports as link #1
-    logic [31:0] mm2s2_tdata, s2mm2_tdata;
-    logic [7:0]  mm2s2_tid,   s2mm2_tid;
-    logic        mm2s2_tvalid, mm2s2_tready, s2mm2_tvalid, s2mm2_tready;
-
-    logic [31:0] stat2_awaddr, stat2_araddr, stat2_wdata, stat2_rdata;
-    logic [2:0]  stat2_awprot, stat2_arprot;
-    logic [3:0]  stat2_wstrb;
-    logic [1:0]  stat2_bresp, stat2_rresp;
-    logic        stat2_awvalid, stat2_awready, stat2_wvalid, stat2_wready;
-    logic        stat2_bvalid, stat2_bready, stat2_arvalid, stat2_arready;
-    logic        stat2_rvalid, stat2_rready;
-`endif
-
-`ifdef INCLUDE_LINK3
-    // Link #3 (Phase 11): the same set of ports again
-    logic [31:0] mm2s3_tdata, s2mm3_tdata;
-    logic [7:0]  mm2s3_tid,   s2mm3_tid;
-    logic        mm2s3_tvalid, mm2s3_tready, s2mm3_tvalid, s2mm3_tready;
-
-    logic [31:0] stat3_awaddr, stat3_araddr, stat3_wdata, stat3_rdata;
-    logic [2:0]  stat3_awprot, stat3_arprot;
-    logic [3:0]  stat3_wstrb;
-    logic [1:0]  stat3_bresp, stat3_rresp;
-    logic        stat3_awvalid, stat3_awready, stat3_wvalid, stat3_wready;
-    logic        stat3_bvalid, stat3_bready, stat3_arvalid, stat3_arready;
-    logic        stat3_rvalid, stat3_rready;
+    logic [31:0] plc_awaddr, plc_araddr, plc_wdata, plc_rdata;
+    logic [2:0]  plc_awprot, plc_arprot;
+    logic [3:0]  plc_wstrb;
+    logic [1:0]  plc_bresp, plc_rresp;
+    logic        plc_awvalid, plc_awready, plc_wvalid, plc_wready;
+    logic        plc_bvalid, plc_bready, plc_arvalid, plc_arready;
+    logic        plc_rvalid, plc_rready;
+    logic [31:0] pls_awaddr, pls_araddr, pls_wdata, pls_rdata;
+    logic [2:0]  pls_awprot, pls_arprot;
+    logic [3:0]  pls_wstrb;
+    logic [1:0]  pls_bresp, pls_rresp;
+    logic        pls_awvalid, pls_awready, pls_wvalid, pls_wready;
+    logic        pls_bvalid, pls_bready, pls_arvalid, pls_arready;
+    logic        pls_rvalid, pls_rready;
 `endif
 
 `ifdef INCLUDE_MCLK
@@ -565,94 +544,75 @@ module fpgamixer_top #(
         .M_AXI_MCLKSTAT_rvalid      (mc_rvalid),
         .M_AXI_MCLKSTAT_rready      (mc_rready),
 `endif
-`ifdef INCLUDE_LINK
-        .link_mclk                  (mclk),
-        .link_mreset                (!rst_n),
-        .M_AXIS_LINK_MM2S_tdata     (mm2s_tdata),
-        .M_AXIS_LINK_MM2S_tid       (mm2s_tid),
-        .M_AXIS_LINK_MM2S_tvalid    (mm2s_tvalid),
-        .M_AXIS_LINK_MM2S_tready    (mm2s_tready),
-        .S_AXIS_LINK_S2MM_tdata     (s2mm_tdata),
-        .S_AXIS_LINK_S2MM_tid       (s2mm_tid),
-        .S_AXIS_LINK_S2MM_tvalid    (s2mm_tvalid),
-        .S_AXIS_LINK_S2MM_tready    (s2mm_tready),
-        .M_AXI_LINKSTAT_awaddr      (stat_awaddr),
-        .M_AXI_LINKSTAT_awprot      (stat_awprot),
-        .M_AXI_LINKSTAT_awvalid     (stat_awvalid),
-        .M_AXI_LINKSTAT_awready     (stat_awready),
-        .M_AXI_LINKSTAT_wdata       (stat_wdata),
-        .M_AXI_LINKSTAT_wstrb       (stat_wstrb),
-        .M_AXI_LINKSTAT_wvalid      (stat_wvalid),
-        .M_AXI_LINKSTAT_wready      (stat_wready),
-        .M_AXI_LINKSTAT_bresp       (stat_bresp),
-        .M_AXI_LINKSTAT_bvalid      (stat_bvalid),
-        .M_AXI_LINKSTAT_bready      (stat_bready),
-        .M_AXI_LINKSTAT_araddr      (stat_araddr),
-        .M_AXI_LINKSTAT_arprot      (stat_arprot),
-        .M_AXI_LINKSTAT_arvalid     (stat_arvalid),
-        .M_AXI_LINKSTAT_arready     (stat_arready),
-        .M_AXI_LINKSTAT_rdata       (stat_rdata),
-        .M_AXI_LINKSTAT_rresp       (stat_rresp),
-        .M_AXI_LINKSTAT_rvalid      (stat_rvalid),
-        .M_AXI_LINKSTAT_rready      (stat_rready),
-`endif
-`ifdef INCLUDE_LINK2
-        .M_AXIS_LINK2_MM2S_tdata    (mm2s2_tdata),
-        .M_AXIS_LINK2_MM2S_tid      (mm2s2_tid),
-        .M_AXIS_LINK2_MM2S_tvalid   (mm2s2_tvalid),
-        .M_AXIS_LINK2_MM2S_tready   (mm2s2_tready),
-        .S_AXIS_LINK2_S2MM_tdata    (s2mm2_tdata),
-        .S_AXIS_LINK2_S2MM_tid      (s2mm2_tid),
-        .S_AXIS_LINK2_S2MM_tvalid   (s2mm2_tvalid),
-        .S_AXIS_LINK2_S2MM_tready   (s2mm2_tready),
-        .M_AXI_LINK2STAT_awaddr     (stat2_awaddr),
-        .M_AXI_LINK2STAT_awprot     (stat2_awprot),
-        .M_AXI_LINK2STAT_awvalid    (stat2_awvalid),
-        .M_AXI_LINK2STAT_awready    (stat2_awready),
-        .M_AXI_LINK2STAT_wdata      (stat2_wdata),
-        .M_AXI_LINK2STAT_wstrb      (stat2_wstrb),
-        .M_AXI_LINK2STAT_wvalid     (stat2_wvalid),
-        .M_AXI_LINK2STAT_wready     (stat2_wready),
-        .M_AXI_LINK2STAT_bresp      (stat2_bresp),
-        .M_AXI_LINK2STAT_bvalid     (stat2_bvalid),
-        .M_AXI_LINK2STAT_bready     (stat2_bready),
-        .M_AXI_LINK2STAT_araddr     (stat2_araddr),
-        .M_AXI_LINK2STAT_arprot     (stat2_arprot),
-        .M_AXI_LINK2STAT_arvalid    (stat2_arvalid),
-        .M_AXI_LINK2STAT_arready    (stat2_arready),
-        .M_AXI_LINK2STAT_rdata      (stat2_rdata),
-        .M_AXI_LINK2STAT_rresp      (stat2_rresp),
-        .M_AXI_LINK2STAT_rvalid     (stat2_rvalid),
-        .M_AXI_LINK2STAT_rready     (stat2_rready),
-`endif
-`ifdef INCLUDE_LINK3
-        .M_AXIS_LINK3_MM2S_tdata    (mm2s3_tdata),
-        .M_AXIS_LINK3_MM2S_tid      (mm2s3_tid),
-        .M_AXIS_LINK3_MM2S_tvalid   (mm2s3_tvalid),
-        .M_AXIS_LINK3_MM2S_tready   (mm2s3_tready),
-        .S_AXIS_LINK3_S2MM_tdata    (s2mm3_tdata),
-        .S_AXIS_LINK3_S2MM_tid      (s2mm3_tid),
-        .S_AXIS_LINK3_S2MM_tvalid   (s2mm3_tvalid),
-        .S_AXIS_LINK3_S2MM_tready   (s2mm3_tready),
-        .M_AXI_LINK3STAT_awaddr     (stat3_awaddr),
-        .M_AXI_LINK3STAT_awprot     (stat3_awprot),
-        .M_AXI_LINK3STAT_awvalid    (stat3_awvalid),
-        .M_AXI_LINK3STAT_awready    (stat3_awready),
-        .M_AXI_LINK3STAT_wdata      (stat3_wdata),
-        .M_AXI_LINK3STAT_wstrb      (stat3_wstrb),
-        .M_AXI_LINK3STAT_wvalid     (stat3_wvalid),
-        .M_AXI_LINK3STAT_wready     (stat3_wready),
-        .M_AXI_LINK3STAT_bresp      (stat3_bresp),
-        .M_AXI_LINK3STAT_bvalid     (stat3_bvalid),
-        .M_AXI_LINK3STAT_bready     (stat3_bready),
-        .M_AXI_LINK3STAT_araddr     (stat3_araddr),
-        .M_AXI_LINK3STAT_arprot     (stat3_arprot),
-        .M_AXI_LINK3STAT_arvalid    (stat3_arvalid),
-        .M_AXI_LINK3STAT_arready    (stat3_arready),
-        .M_AXI_LINK3STAT_rdata      (stat3_rdata),
-        .M_AXI_LINK3STAT_rresp      (stat3_rresp),
-        .M_AXI_LINK3STAT_rvalid     (stat3_rvalid),
-        .M_AXI_LINK3STAT_rready     (stat3_rready),
+`ifdef INCLUDE_POOL
+        .pool_irq                   (pool_irq),
+        .S_AXI_POOL_araddr              (pl_araddr),
+        .S_AXI_POOL_arlen               (pl_arlen),
+        .S_AXI_POOL_arsize              (pl_arsize),
+        .S_AXI_POOL_arburst             (pl_arburst),
+        .S_AXI_POOL_arcache             (pl_arcache),
+        .S_AXI_POOL_arprot              (pl_arprot),
+        .S_AXI_POOL_arvalid             (pl_arvalid),
+        .S_AXI_POOL_arready             (pl_arready),
+        .S_AXI_POOL_rdata               (pl_rdata),
+        .S_AXI_POOL_rresp               (pl_rresp),
+        .S_AXI_POOL_rlast               (pl_rlast),
+        .S_AXI_POOL_rvalid              (pl_rvalid),
+        .S_AXI_POOL_rready              (pl_rready),
+        .S_AXI_POOL_awaddr              (pl_awaddr),
+        .S_AXI_POOL_awlen               (pl_awlen),
+        .S_AXI_POOL_awsize              (pl_awsize),
+        .S_AXI_POOL_awburst             (pl_awburst),
+        .S_AXI_POOL_awcache             (pl_awcache),
+        .S_AXI_POOL_awprot              (pl_awprot),
+        .S_AXI_POOL_awvalid             (pl_awvalid),
+        .S_AXI_POOL_awready             (pl_awready),
+        .S_AXI_POOL_wdata               (pl_wdata),
+        .S_AXI_POOL_wstrb               (pl_wstrb),
+        .S_AXI_POOL_wlast               (pl_wlast),
+        .S_AXI_POOL_wvalid              (pl_wvalid),
+        .S_AXI_POOL_wready              (pl_wready),
+        .S_AXI_POOL_bresp               (pl_bresp),
+        .S_AXI_POOL_bvalid              (pl_bvalid),
+        .S_AXI_POOL_bready              (pl_bready),
+        .M_AXI_POOLCTL_awaddr      (plc_awaddr),
+        .M_AXI_POOLCTL_awprot      (plc_awprot),
+        .M_AXI_POOLCTL_awvalid     (plc_awvalid),
+        .M_AXI_POOLCTL_awready     (plc_awready),
+        .M_AXI_POOLCTL_wdata       (plc_wdata),
+        .M_AXI_POOLCTL_wstrb       (plc_wstrb),
+        .M_AXI_POOLCTL_wvalid      (plc_wvalid),
+        .M_AXI_POOLCTL_wready      (plc_wready),
+        .M_AXI_POOLCTL_bresp       (plc_bresp),
+        .M_AXI_POOLCTL_bvalid      (plc_bvalid),
+        .M_AXI_POOLCTL_bready      (plc_bready),
+        .M_AXI_POOLCTL_araddr      (plc_araddr),
+        .M_AXI_POOLCTL_arprot      (plc_arprot),
+        .M_AXI_POOLCTL_arvalid     (plc_arvalid),
+        .M_AXI_POOLCTL_arready     (plc_arready),
+        .M_AXI_POOLCTL_rdata       (plc_rdata),
+        .M_AXI_POOLCTL_rresp       (plc_rresp),
+        .M_AXI_POOLCTL_rvalid      (plc_rvalid),
+        .M_AXI_POOLCTL_rready      (plc_rready),
+        .M_AXI_POOLSTAT_awaddr     (pls_awaddr),
+        .M_AXI_POOLSTAT_awprot     (pls_awprot),
+        .M_AXI_POOLSTAT_awvalid    (pls_awvalid),
+        .M_AXI_POOLSTAT_awready    (pls_awready),
+        .M_AXI_POOLSTAT_wdata      (pls_wdata),
+        .M_AXI_POOLSTAT_wstrb      (pls_wstrb),
+        .M_AXI_POOLSTAT_wvalid     (pls_wvalid),
+        .M_AXI_POOLSTAT_wready     (pls_wready),
+        .M_AXI_POOLSTAT_bresp      (pls_bresp),
+        .M_AXI_POOLSTAT_bvalid     (pls_bvalid),
+        .M_AXI_POOLSTAT_bready     (pls_bready),
+        .M_AXI_POOLSTAT_araddr     (pls_araddr),
+        .M_AXI_POOLSTAT_arprot     (pls_arprot),
+        .M_AXI_POOLSTAT_arvalid    (pls_arvalid),
+        .M_AXI_POOLSTAT_arready    (pls_arready),
+        .M_AXI_POOLSTAT_rdata      (pls_rdata),
+        .M_AXI_POOLSTAT_rresp      (pls_rresp),
+        .M_AXI_POOLSTAT_rvalid     (pls_rvalid),
+        .M_AXI_POOLSTAT_rready     (pls_rready),
 `endif
         .M_AXI_BUSMX_awaddr   (bmx_awaddr),
         .M_AXI_BUSMX_awprot   (bmx_awprot),
@@ -1246,7 +1206,7 @@ module fpgamixer_top #(
         .s_valid (dy_mtr_v), .s_ch (dy_mtr_c), .s_data (dy_mtr_d)
     );
 
-    // ----- the timecode display (2026-11-18): reads io_in, drives no audio -----
+    // ----- the timecode display (2026-11-18): listens on the input port stream (D3), drives no audio -----
     timecode_regs_axil #(.P (P), .SW (SW), .ADDR_WIDTH (12)) u_timecode_regs (
         .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
         .s_axi_awaddr  (tcd_awaddr[11:0]), .s_axi_awvalid (tcd_awvalid),
@@ -1259,162 +1219,84 @@ module fpgamixer_top #(
         .s_axi_arready (tcd_arready),
         .s_axi_rdata   (tcd_rdata),  .s_axi_rresp  (tcd_rresp),
         .s_axi_rvalid  (tcd_rvalid), .s_axi_rready (tcd_rready),
-        .mclk (mclk), .rst_n (rst_n), .frame_i (frame), .in_flat (io_in)
-    );
-
-`ifdef INCLUDE_LINK
-    // ----- Front door: PS<->PL link (PL half) -----
-    // Same frame strobe as the matrix; the link's only clock crossing is
-    // inside (async_fifo, scoped XDC). aresetn and rst_n are both asserted
-    // from configuration until the PS releases pl_resetn0 and the MMCM locks.
-    logic [31:0] lk_frames_rx, lk_frames_tx, lk_underruns, lk_starved;
-    logic [31:0] lk_overruns, lk_tid_errors;
-    logic [15:0] lk_rx_fill;
-    logic        lk_rx_running;
-
-    localparam int LINK_FIFO_FRAMES = 8;
-
-    pcm_link #(.N_CH (N_LINK), .SW (SW), .FIFO_FRAMES (LINK_FIFO_FRAMES)) u_link (
-        .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
-        .s_axis_tdata (mm2s_tdata), .s_axis_tid (mm2s_tid),
-        .s_axis_tvalid (mm2s_tvalid), .s_axis_tready (mm2s_tready),
-        .m_axis_tdata (s2mm_tdata), .m_axis_tid (s2mm_tid),
-        .m_axis_tvalid (s2mm_tvalid), .m_axis_tready (s2mm_tready),
         .mclk (mclk), .rst_n (rst_n), .frame_i (frame),
-        .rx_flat (link_rx), .rx_valid (), .tx_flat (link_tx),
-        .frames_rx (lk_frames_rx), .frames_tx (lk_frames_tx),
-        .underruns (lk_underruns), .starved (lk_starved),
-        .overruns (lk_overruns), .tid_errors (lk_tid_errors),
-        .rx_fill (lk_rx_fill), .rx_running (lk_rx_running)
+        .s_valid (pin_valid), .s_ch (pin_ch), .s_data (pin_data)
     );
 
-    // ----- Control plane: the link's status window (0x8000_1000) -----
-    pcm_link_stat_regs #(
-        .N_CH_RX (N_LINK), .N_CH_TX (N_LINK),
-        .FIFO_WORDS (LINK_FIFO_FRAMES * 8), .ADDR_WIDTH (12)
-    ) u_link_stat (
-        .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
-        .s_axi_awaddr  (stat_awaddr[11:0]), .s_axi_awvalid (stat_awvalid),
-        .s_axi_awready (stat_awready),
-        .s_axi_wdata   (stat_wdata),  .s_axi_wstrb  (stat_wstrb),
-        .s_axi_wvalid  (stat_wvalid), .s_axi_wready (stat_wready),
-        .s_axi_bresp   (stat_bresp),  .s_axi_bvalid (stat_bvalid),
-        .s_axi_bready  (stat_bready),
-        .s_axi_araddr  (stat_araddr[11:0]), .s_axi_arvalid (stat_arvalid),
-        .s_axi_arready (stat_arready),
-        .s_axi_rdata   (stat_rdata),  .s_axi_rresp  (stat_rresp),
-        .s_axi_rvalid  (stat_rvalid), .s_axi_rready (stat_rready),
-        .mclk (mclk), .mrst_n (rst_n), .frame_i (frame),
-        .frames_rx (lk_frames_rx), .frames_tx (lk_frames_tx),
-        .underruns (lk_underruns), .starved (lk_starved),
-        .overruns (lk_overruns), .tid_errors (lk_tid_errors),
-        .rx_fill (lk_rx_fill), .rx_running (lk_rx_running)
-    );
-`else
-    assign link_rx = '0;
-`endif
+`ifdef INCLUDE_POOL
+    // ----- Front door: the port pool's PL half (D3) -----
+    // DDR rings <-> 192 port streams each way (pcm_pool_link.sv;
+    // discovery_proposal 15.2). Its clock crossings are inside (two
+    // async_fifos, the frame count, the enable and the event toggles; scoped
+    // XDC). aresetn and rst_n are both asserted until the PS releases
+    // pl_resetn0 and the MMCM locks.
+    logic           pool_en, pool_busy;
+    logic [PAW-1:0] pool_rx_base, pool_tx_base;
+    logic [4:0]     pool_lg;
+    logic [15:0]    pool_irq_period;
+    logic [31:0]    pool_frames, pool_rx_next, pool_tx_last, pool_irqs, pool_rx_fetched;
+    logic [31:0]    pool_rx_skipped, pool_tx_written, pool_tx_dropped, pool_rd_errors;
+    logic [31:0]    pool_wr_errors, pool_rx_late, pool_rx_stale, pool_rx_errors;
+    logic [31:0]    pool_tx_overruns, pool_tx_errors;
 
-`ifdef INCLUDE_LINK2
-    // ----- Front door: PS<->PL link #2 (Phase 9, P9.5, decision L1) -----
-    // A second instance of link #1, nothing changed: its own formatter in the
-    // BD (0x8011_0000, driver-owned; ALSA card FPGAmixerLink2), the same
-    // frame strobe, and its own status window at 0x8000_4000. Nothing in it
-    // is AVB-specific: the AVB half lives in Linux (P9.6/P9.7).
-    logic [31:0] lk2_frames_rx, lk2_frames_tx, lk2_underruns, lk2_starved;
-    logic [31:0] lk2_overruns, lk2_tid_errors;
-    logic [15:0] lk2_rx_fill;
-    logic        lk2_rx_running;
-
-    pcm_link #(.N_CH (N_LINK2), .SW (SW), .FIFO_FRAMES (LINK_FIFO_FRAMES)) u_link2 (
+    pcm_pool_link #(.P (P), .SW (SW), .AW (PAW)) u_pool (
         .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
-        .s_axis_tdata (mm2s2_tdata), .s_axis_tid (mm2s2_tid),
-        .s_axis_tvalid (mm2s2_tvalid), .s_axis_tready (mm2s2_tready),
-        .m_axis_tdata (s2mm2_tdata), .m_axis_tid (s2mm2_tid),
-        .m_axis_tvalid (s2mm2_tvalid), .m_axis_tready (s2mm2_tready),
+        .m_axi_araddr (pl_araddr), .m_axi_arlen (pl_arlen), .m_axi_arsize (pl_arsize),
+        .m_axi_arburst (pl_arburst), .m_axi_arcache (pl_arcache), .m_axi_arprot (pl_arprot),
+        .m_axi_arvalid (pl_arvalid), .m_axi_arready (pl_arready),
+        .m_axi_rdata (pl_rdata), .m_axi_rresp (pl_rresp), .m_axi_rlast (pl_rlast),
+        .m_axi_rvalid (pl_rvalid), .m_axi_rready (pl_rready),
+        .m_axi_awaddr (pl_awaddr), .m_axi_awlen (pl_awlen), .m_axi_awsize (pl_awsize),
+        .m_axi_awburst (pl_awburst), .m_axi_awcache (pl_awcache), .m_axi_awprot (pl_awprot),
+        .m_axi_awvalid (pl_awvalid), .m_axi_awready (pl_awready),
+        .m_axi_wdata (pl_wdata), .m_axi_wstrb (pl_wstrb), .m_axi_wlast (pl_wlast),
+        .m_axi_wvalid (pl_wvalid), .m_axi_wready (pl_wready),
+        .m_axi_bresp (pl_bresp), .m_axi_bvalid (pl_bvalid), .m_axi_bready (pl_bready),
+        .enable (pool_en), .rx_base (pool_rx_base), .tx_base (pool_tx_base),
+        .ring_log2 (pool_lg), .irq_period (pool_irq_period), .irq (pool_irq),
+        .frames (pool_frames), .rx_next (pool_rx_next), .tx_last (pool_tx_last),
+        .irqs (pool_irqs), .rx_fetched (pool_rx_fetched), .rx_skipped (pool_rx_skipped),
+        .tx_written (pool_tx_written), .tx_dropped (pool_tx_dropped),
+        .rd_errors (pool_rd_errors), .wr_errors (pool_wr_errors),
+        .rx_late (pool_rx_late), .rx_stale (pool_rx_stale), .rx_errors (pool_rx_errors),
+        .tx_overruns (pool_tx_overruns), .tx_errors (pool_tx_errors), .busy (pool_busy),
         .mclk (mclk), .rst_n (rst_n), .frame_i (frame),
-        .rx_flat (link2_rx), .rx_valid (), .tx_flat (link2_tx),
-        .frames_rx (lk2_frames_rx), .frames_tx (lk2_frames_tx),
-        .underruns (lk2_underruns), .starved (lk2_starved),
-        .overruns (lk2_overruns), .tid_errors (lk2_tid_errors),
-        .rx_fill (lk2_rx_fill), .rx_running (lk2_rx_running)
+        .rx_valid (pin_valid), .rx_ch (pin_ch), .rx_data (pin_data),
+        .tx_valid (pout_valid), .tx_ch (pout_ch), .tx_data (pout_data)
     );
 
-    // ----- Control plane: link #2's status window (0x8000_4000) -----
-    pcm_link_stat_regs #(
-        .N_CH_RX (N_LINK2), .N_CH_TX (N_LINK2),
-        .FIFO_WORDS (LINK_FIFO_FRAMES * 8), .ADDR_WIDTH (12)
-    ) u_link2_stat (
+    // ----- Control plane: its two windows (0x8001_6000 control, 0x8001_7000 status) -----
+    pcm_pool_regs_axil #(.P (P), .AW (PAW), .ADDR_WIDTH (12)) u_pool_regs (
         .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
-        .s_axi_awaddr  (stat2_awaddr[11:0]), .s_axi_awvalid (stat2_awvalid),
-        .s_axi_awready (stat2_awready),
-        .s_axi_wdata   (stat2_wdata),  .s_axi_wstrb  (stat2_wstrb),
-        .s_axi_wvalid  (stat2_wvalid), .s_axi_wready (stat2_wready),
-        .s_axi_bresp   (stat2_bresp),  .s_axi_bvalid (stat2_bvalid),
-        .s_axi_bready  (stat2_bready),
-        .s_axi_araddr  (stat2_araddr[11:0]), .s_axi_arvalid (stat2_arvalid),
-        .s_axi_arready (stat2_arready),
-        .s_axi_rdata   (stat2_rdata),  .s_axi_rresp  (stat2_rresp),
-        .s_axi_rvalid  (stat2_rvalid), .s_axi_rready (stat2_rready),
-        .mclk (mclk), .mrst_n (rst_n), .frame_i (frame),
-        .frames_rx (lk2_frames_rx), .frames_tx (lk2_frames_tx),
-        .underruns (lk2_underruns), .starved (lk2_starved),
-        .overruns (lk2_overruns), .tid_errors (lk2_tid_errors),
-        .rx_fill (lk2_rx_fill), .rx_running (lk2_rx_running)
+        .c_axi_awaddr  (plc_awaddr[11:0]), .c_axi_awvalid (plc_awvalid),
+        .c_axi_awready (plc_awready),
+        .c_axi_wdata   (plc_wdata),  .c_axi_wstrb  (plc_wstrb),
+        .c_axi_wvalid  (plc_wvalid), .c_axi_wready (plc_wready),
+        .c_axi_bresp   (plc_bresp),  .c_axi_bvalid (plc_bvalid),
+        .c_axi_bready  (plc_bready),
+        .c_axi_araddr  (plc_araddr[11:0]), .c_axi_arvalid (plc_arvalid),
+        .c_axi_arready (plc_arready),
+        .c_axi_rdata   (plc_rdata),  .c_axi_rresp  (plc_rresp),
+        .c_axi_rvalid  (plc_rvalid), .c_axi_rready (plc_rready),
+        .s_axi_awaddr  (pls_awaddr[11:0]), .s_axi_awvalid (pls_awvalid),
+        .s_axi_awready (pls_awready),
+        .s_axi_wdata   (pls_wdata),  .s_axi_wstrb  (pls_wstrb),
+        .s_axi_wvalid  (pls_wvalid), .s_axi_wready (pls_wready),
+        .s_axi_bresp   (pls_bresp),  .s_axi_bvalid (pls_bvalid),
+        .s_axi_bready  (pls_bready),
+        .s_axi_araddr  (pls_araddr[11:0]), .s_axi_arvalid (pls_arvalid),
+        .s_axi_arready (pls_arready),
+        .s_axi_rdata   (pls_rdata),  .s_axi_rresp  (pls_rresp),
+        .s_axi_rvalid  (pls_rvalid), .s_axi_rready (pls_rready),
+        .enable (pool_en), .rx_base (pool_rx_base), .tx_base (pool_tx_base),
+        .ring_log2 (pool_lg), .irq_period (pool_irq_period),
+        .frames (pool_frames), .rx_next (pool_rx_next), .tx_last (pool_tx_last),
+        .irqs (pool_irqs), .rx_fetched (pool_rx_fetched), .rx_skipped (pool_rx_skipped),
+        .rx_late (pool_rx_late), .rx_stale (pool_rx_stale), .rx_errors (pool_rx_errors),
+        .tx_written (pool_tx_written), .tx_dropped (pool_tx_dropped),
+        .tx_overruns (pool_tx_overruns), .tx_errors (pool_tx_errors),
+        .rd_errors (pool_rd_errors), .wr_errors (pool_wr_errors), .busy (pool_busy)
     );
-`else
-    assign link2_rx = '0;
-`endif
-
-`ifdef INCLUDE_LINK3
-    // ----- Front door: PS<->PL link #3 (Phase 11) -----
-    // A third instance of link #1, nothing changed: its own formatter in the
-    // BD (0x8012_0000, driver-owned; ALSA card FPGAmixerLink3), the same frame
-    // strobe, its own status window at 0x8000_C000. Nothing in it is
-    // USB-specific: the USB-host half lives in Linux (fpgamixer-usbhost).
-    // Only its channels 0..N_HOST-1 are core channels (the channel map above).
-    logic [31:0] lk3_frames_rx, lk3_frames_tx, lk3_underruns, lk3_starved;
-    logic [31:0] lk3_overruns, lk3_tid_errors;
-    logic [15:0] lk3_rx_fill;
-    logic        lk3_rx_running;
-
-    pcm_link #(.N_CH (N_LINK3), .SW (SW), .FIFO_FRAMES (LINK_FIFO_FRAMES)) u_link3 (
-        .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
-        .s_axis_tdata (mm2s3_tdata), .s_axis_tid (mm2s3_tid),
-        .s_axis_tvalid (mm2s3_tvalid), .s_axis_tready (mm2s3_tready),
-        .m_axis_tdata (s2mm3_tdata), .m_axis_tid (s2mm3_tid),
-        .m_axis_tvalid (s2mm3_tvalid), .m_axis_tready (s2mm3_tready),
-        .mclk (mclk), .rst_n (rst_n), .frame_i (frame),
-        .rx_flat (link3_rx), .rx_valid (), .tx_flat (link3_tx),
-        .frames_rx (lk3_frames_rx), .frames_tx (lk3_frames_tx),
-        .underruns (lk3_underruns), .starved (lk3_starved),
-        .overruns (lk3_overruns), .tid_errors (lk3_tid_errors),
-        .rx_fill (lk3_rx_fill), .rx_running (lk3_rx_running)
-    );
-
-    // ----- Control plane: link #3's status window (0x8000_C000) -----
-    pcm_link_stat_regs #(
-        .N_CH_RX (N_LINK3), .N_CH_TX (N_LINK3),
-        .FIFO_WORDS (LINK_FIFO_FRAMES * 8), .ADDR_WIDTH (12)
-    ) u_link3_stat (
-        .aclk (ctrl_aclk), .aresetn (ctrl_aresetn),
-        .s_axi_awaddr  (stat3_awaddr[11:0]), .s_axi_awvalid (stat3_awvalid),
-        .s_axi_awready (stat3_awready),
-        .s_axi_wdata   (stat3_wdata),  .s_axi_wstrb  (stat3_wstrb),
-        .s_axi_wvalid  (stat3_wvalid), .s_axi_wready (stat3_wready),
-        .s_axi_bresp   (stat3_bresp),  .s_axi_bvalid (stat3_bvalid),
-        .s_axi_bready  (stat3_bready),
-        .s_axi_araddr  (stat3_araddr[11:0]), .s_axi_arvalid (stat3_arvalid),
-        .s_axi_arready (stat3_arready),
-        .s_axi_rdata   (stat3_rdata),  .s_axi_rresp  (stat3_rresp),
-        .s_axi_rvalid  (stat3_rvalid), .s_axi_rready (stat3_rready),
-        .mclk (mclk), .mrst_n (rst_n), .frame_i (frame),
-        .frames_rx (lk3_frames_rx), .frames_tx (lk3_frames_tx),
-        .underruns (lk3_underruns), .starved (lk3_starved),
-        .overruns (lk3_overruns), .tid_errors (lk3_tid_errors),
-        .rx_fill (lk3_rx_fill), .rx_running (lk3_rx_running)
-    );
-`else
-    assign link3_rx = '0;
 `endif
 
 `ifdef INCLUDE_MCLK
@@ -1537,9 +1419,6 @@ module fpgamixer_top #(
     end
     // ... and the dynamics at identity (all-zero words)
     assign dy_bk_data = '0;
-    assign link_rx  = '0;
-    assign link2_rx = '0;
-    assign link3_rx = '0;
 `endif
 
     // ----- click-free coefficients (LF2/LF3): bank -> coef_smooth -> core -----
@@ -1647,12 +1526,14 @@ module fpgamixer_top #(
     // take io_out on the first strobe after it updates.
     mixer_core #(
         .N_IN (N), .N_BUS (N_BUS), .N_OUT (N), .P_IN (P), .P_OUT (P),
-        .SW (SW), .GW (GW), .GF (GF), .L1 (L1), .L2 (L2)
+        .SW (SW), .GW (GW), .GF (GF), .L1 (L1), .L2 (L2), .PORT_STREAM (1'b1)
     ) u_core (
         .mclk (mclk), .rst_n (rst_n),
         .frame_i (frame),
-        .in_flat  (io_in),
-        .out_flat (io_out),
+        .in_flat  ('0),
+        .out_flat (),
+        .pin_valid  (pin_valid),  .pin_ch  (pin_ch),  .pin_data  (pin_data),
+        .pout_valid (pout_valid), .pout_ch (pout_ch), .pout_data (pout_data),
         .valid_o  (),
         .err_o    (),
         .in_patch_swap (in_patch_swap), .in_lvl_swap  (in_lvl_swap),  .in_mx_swap   (in_mx_swap),

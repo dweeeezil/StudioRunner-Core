@@ -20,6 +20,7 @@
 #   make -f scripts/sim.mk smooth_blocks  # LF2/LF3: pcm_gain / pcm_matrix through the library's coef_smooth
 # (coefram and the smoother alone moved to the library's regression, step 3)
 #   make -f scripts/sim.mk link       # Phase 8 PS<->PL link front door (AXIS <-> PCM, two clocks)
+#   make -f scripts/sim.mk pool       # D3 port pool link (DDR rings over AXI4 <-> port streams, two clocks)
 #   make -f scripts/sim.mk linkstat   # Phase 8 link status window (RO, snapshot atomicity)
 #   make -f scripts/sim.mk regs       # Phase 5 AXI gain registers + CDC + matrix
 #   make -f scripts/sim.mk router     # LF8 insert router (chains, edits, the table store)
@@ -49,6 +50,7 @@ LSIM     := src/lib/sim
 MIXCORE  := $(RTL)/pcm_matrix_pkg.sv $(RTL)/mixer_core_pkg.sv \
             $(RTL)/pcm_pack2stream.sv $(RTL)/pcm_stream2pack.sv \
             $(RTL)/pcm_patch2stream.sv $(RTL)/pcm_stream2patch.sv \
+            $(RTL)/pcm_portpatch_in.sv $(RTL)/pcm_portpatch_out.sv \
             $(RTL)/pcm_matrix.sv $(RTL)/pcm_gain.sv $(RTL)/pcm_insert_loop.sv \
             $(RTL)/mixer_core.sv
 MXSIM    := $(SIM)/matrix_packed_sim.sv
@@ -67,8 +69,8 @@ CORE_RTL := $(MIXCORE) $(LRTL)/coef_flat_reader.sv $(LRTL)/coef_smooth.sv \
             $(LDY)/lib_dynamics_pkg.sv $(LDY)/lib_dynamics.sv \
             $(RTL)/reset_sync.sv $(RTL)/audio_clocking.sv
 
-.PHONY: all matrix matrix_rect corepkg gain core stream patch smooth_blocks mclk steer regs gainregs patchregs peak link linkstat ltc tcregs router topwin clean
-all: matrix matrix_rect corepkg gain core stream patch smooth_blocks mclk steer regs gainregs patchregs peak link linkstat ltc tcregs router topwin
+.PHONY: all matrix matrix_rect corepkg gain core stream patch portpatch smooth_blocks mclk steer regs gainregs patchregs peak link pool poolregs linkstat ltc tcregs router topwin clean
+all: matrix matrix_rect corepkg gain core stream patch portpatch smooth_blocks mclk steer regs gainregs patchregs peak link pool poolregs linkstat ltc tcregs router topwin
 
 # --- LF8: the insert router with its table store and two gain pools ---
 router: | $(BUILD)
@@ -135,6 +137,14 @@ patch: | $(BUILD)
 		$(LSIM)/pcm_stream_monitor.sv $(SIM)/tb_pcm_patch.sv
 	@$(VVP) $(BUILD)/tb_pcm_patch.vvp
 
+# --- D3: the port-stream edges (input / output patch on the port streams) vs a model ---
+portpatch: | $(BUILD)
+	@echo ">>> Building tb_pcm_portpatch"
+	@$(IVERILOG) $(FLAGS) -s tb_pcm_portpatch -o $(BUILD)/tb_pcm_portpatch.vvp \
+		$(RTL)/pcm_portpatch_in.sv $(RTL)/pcm_portpatch_out.sv $(LRTL)/coef_flat_reader.sv \
+		$(LSIM)/pcm_stream_monitor.sv $(SIM)/tb_pcm_portpatch.sv
+	@$(VVP) $(BUILD)/tb_pcm_portpatch.vvp
+
 # --- LF2/LF3: pcm_gain / pcm_matrix through the library's coef_smooth ---
 smooth_blocks: | $(BUILD)
 	@echo ">>> Building tb_smooth_blocks"
@@ -167,6 +177,19 @@ link: | $(BUILD)
 	@$(VVP) $(BUILD)/tb_pcm_link.vvp
 
 # --- Phase 8: the link's read-only status window (handoff in reverse, mclk -> aclk) ---
+pool: | $(BUILD)
+	@echo ">>> Building tb_pcm_pool_link"
+	@$(IVERILOG) $(FLAGS) -s tb_pcm_pool_link -o $(BUILD)/tb_pcm_pool_link.vvp \
+		$(RTL)/async_fifo.sv $(RTL)/pcm_pool_link.sv $(LSIM)/pcm_stream_monitor.sv $(SIM)/tb_pcm_pool_link.sv
+	@$(VVP) $(BUILD)/tb_pcm_pool_link.vvp
+
+# --- D3: the pool link's two windows (poolctl / poolstat) ---
+poolregs: | $(BUILD)
+	@echo ">>> Building tb_pcm_pool_regs"
+	@$(IVERILOG) $(FLAGS) -s tb_pcm_pool_regs -o $(BUILD)/tb_pcm_pool_regs.vvp \
+		$(RTL)/axil_reg_window.sv $(RTL)/pcm_pool_regs_axil.sv $(SIM)/tb_pcm_pool_regs.sv
+	@$(VVP) $(BUILD)/tb_pcm_pool_regs.vvp
+
 linkstat: | $(BUILD)
 	@echo ">>> Building tb_link_stat_regs"
 	@$(IVERILOG) $(FLAGS) -s tb_link_stat_regs -o $(BUILD)/tb_link_stat_regs.vvp \

@@ -5,6 +5,10 @@
 // (docs/timecode_proposal_2026-11-18.md): picks one I/O port, feeds it to an
 // ltc_decoder, and shows the result in one AXI4-Lite window. A listener: it
 // only reads the core's input ports and drives nothing in the audio path.
+// Since D3 (2026-12-22) it listens on the input PORT STREAM
+// (docs/architecture_modules.md 2.2): the beat whose s_ch is its port, held
+// until the next strobe, which hands it to the decoder (one frame later than
+// the packed ports were; the decoder doesn't care).
 // The machinery is generic:
 //   axil_reg_window    : AXI4-Lite slave, common header, RW + RO words
 //   coef_bank_handoff  : twice, its scoped XDC covering both instances:
@@ -34,7 +38,8 @@
 module timecode_regs_axil #(
     parameter int P          = 20,    // I/O ports
     parameter int SW         = 24,
-    parameter int ADDR_WIDTH = 12
+    parameter int ADDR_WIDTH = 12,
+    localparam int PCW       = (P > 1) ? $clog2(P) : 1
 ) (
     // ----- AXI4-Lite slave (aclk domain) -----
     input  logic                  aclk,
@@ -59,11 +64,13 @@ module timecode_regs_axil #(
     output logic                  s_axi_rvalid,
     input  logic                  s_axi_rready,
 
-    // ----- the core's input ports (mclk domain), read only -----
+    // ----- the core's input port stream (mclk domain), read only -----
     input  logic                  mclk,
     input  logic                  rst_n,
-    input  logic                  frame_i,      // the ports are stable on this edge
-    input  logic [P*SW-1:0]       in_flat       // port p at [p*SW +: SW]
+    input  logic                  frame_i,      // a frame's beats come before the next strobe
+    input  logic                  s_valid,
+    input  logic [PCW-1:0]        s_ch,         // the port
+    input  logic [SW-1:0]         s_data
 );
 
     localparam logic [31:0] ID_VALUE     = 32'h5443_5001;
@@ -105,7 +112,7 @@ module timecode_regs_axil #(
     // ----- mclk: the selected port, one sample per frame, into the decoder -----
     logic [SELW-1:0]      sel_q;
     logic                 clear, sample_valid, snap;
-    logic signed [SW-1:0] sample;
+    logic signed [SW-1:0] sample, held;
     logic [31:0]          seq;
 
     always_ff @(posedge mclk) begin
@@ -114,14 +121,20 @@ module timecode_regs_axil #(
             clear        <= 1'b0;
             sample_valid <= 1'b0;
             sample       <= '0;
+            held         <= '0;
             snap         <= 1'b0;
             seq          <= '0;
         end else begin
             sel_q        <= sel_m;
             clear        <= (sel_m != sel_q);
             sample_valid <= frame_i;
-            if (frame_i)
-                sample <= (sel_m == '0) ? '0 : in_flat[(int'(sel_m) - 1) * SW +: SW];
+            // the selected port's beat, kept for the strobe
+            if (s_valid && sel_m != '0 && 32'(s_ch) == 32'(sel_m) - 1)
+                held <= s_data;
+            if (frame_i) begin
+                sample <= (sel_m == '0) ? '0 : held;
+                held   <= '0;          // a frame with no beat for it is silence
+            end
             // the decoder's outputs change on the edge that takes the sample,
             // so the snapshot is one cycle behind it
             snap <= sample_valid;

@@ -14,8 +14,16 @@ if (Test-Path $work) { Remove-Item -Recurse -Force $work }
 New-Item -ItemType Directory $work | Out-Null
 foreach ($d in "src", "scripts") { Copy-Item -Recurse "$repo\$d" "$work\$d" }
 
+# A Defender block ("child exe not found", or a snapshot it holds that "could
+# not clear") is a tool failure, not a verdict:
+# up to three tries, a short pause between them (D3, 2026-12-22: it blocked
+# the baseline itself, and held a snapshot's xsimk.exe open once).
 function Run-Targets {
-    $out = & "$work\scripts\xsim_regress.ps1" @Targets 2>&1 | Out-String
+    for ($try = 1; $try -le 3; $try++) {
+        $out = & "$work\scripts\xsim_regress.ps1" @Targets 2>&1 | Out-String
+        if ($out -notmatch "child exe not found|could not clear") { break }
+        Start-Sleep -Seconds 15
+    }
     return $out
 }
 
@@ -36,13 +44,13 @@ foreach ($m in $mutants) {
     [IO.File]::WriteAllText($path, $orig.Replace($old, $new))
     $out = Run-Targets
     [IO.File]::WriteAllText($path, $orig)
-    if ($out -match "child exe not found") {
+    if ($out -match "child exe not found|could not clear") {
         $out = $null
         [IO.File]::WriteAllText($path, $orig.Replace($old, $new))
         $out = Run-Targets
         [IO.File]::WriteAllText($path, $orig)
     }
-    if ($out -match "child exe not found") { "{0,-40} TOOL FAILURE (rerun)" -f $m.name; continue }
+    if ($out -match "child exe not found|could not clear") { "{0,-40} TOOL FAILURE (rerun)" -f $m.name; continue }
     if ($out -match "ALL PASS") { "{0,-40} SURVIVED" -f $m.name }
     else {
         $killed++

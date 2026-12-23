@@ -238,11 +238,13 @@ def check_rtl(d):
             continue
         with open(rel(w["rtl"]), encoding="utf-8") as f:
             src = f.read()
-        m = re.search(r"ID_VALUE\s*(?:=|\()\s*32'h([0-9A-Fa-f_]+)", src)
-        if not m:
+        # A binding may hold more than one window (D3's pcm_pool_regs_axil):
+        # one of its IDs must be this window's.
+        found = re.findall(r"ID_VALUE\s*(?:=|\()\s*32'h([0-9A-Fa-f_]+)", src)
+        if not found:
             problem(f"windows: {w['name']}: no ID_VALUE in {w['rtl']}")
-        elif int(m.group(1).replace("_", ""), 16) not in w["ids"]:
-            problem(f"windows: {w['name']}: {w['rtl']} has ID {m.group(1)}, not in ids")
+        elif not any(int(m.replace("_", ""), 16) in w["ids"] for m in found):
+            problem(f"windows: {w['name']}: {w['rtl']} has ID(s) {', '.join(found)}, none in ids")
         if not re.search(r"\b" + re.escape(w["instance"]) + r"\b", top):
             problem(f"windows: {w['name']}: instance {w['instance']} is not in fpgamixer_top.sv")
 

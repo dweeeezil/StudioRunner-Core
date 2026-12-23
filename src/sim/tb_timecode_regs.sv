@@ -48,6 +48,19 @@ module tb_timecode_regs;
 
     logic            frame = 0;
     logic [P*SW-1:0] in_flat = '0;
+    // D3: the window listens on the port stream; this drives it from in_flat,
+    // port p in the (p + 1)th cycle after each strobe
+    logic            s_valid = 0;
+    logic [2:0]      s_ch = '0;
+    logic [SW-1:0]   s_data = '0;
+    int              beat = P;
+    always @(posedge mclk) begin
+        if (frame) beat <= 0;
+        else if (beat < P) beat <= beat + 1;
+        s_valid <= !frame && beat < P;
+        s_ch    <= 3'(beat);
+        s_data  <= in_flat[(beat < P ? beat : 0)*SW +: SW];
+    end
 
     timecode_regs_axil #(.P (P), .SW (SW)) dut (
         .aclk (aclk), .aresetn (aresetn),
@@ -56,7 +69,8 @@ module tb_timecode_regs;
         .s_axi_bresp (bresp), .s_axi_bvalid (bvalid), .s_axi_bready (bready),
         .s_axi_araddr (araddr), .s_axi_arvalid (arvalid), .s_axi_arready (arready),
         .s_axi_rdata (rdata), .s_axi_rresp (rresp), .s_axi_rvalid (rvalid), .s_axi_rready (rready),
-        .mclk (mclk), .rst_n (rst_n), .frame_i (frame), .in_flat (in_flat));
+        .mclk (mclk), .rst_n (rst_n), .frame_i (frame),
+        .s_valid (s_valid), .s_ch (s_ch), .s_data (s_data));
 
     logic [23:0]  mem_samples [0:N_SAMPLES-1];
     logic [95:0]  mem_expect  [0:N_EXPECT-1];

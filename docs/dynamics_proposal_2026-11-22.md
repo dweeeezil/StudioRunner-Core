@@ -451,3 +451,5 @@ Nothing of step C's own checks (§11.3) is done by this.
   - the image's own server, run in sim, offers the types `gain`, `eq`, `dyn`, the `dyn` pool with 32 slots and the 12 modules in the spec's order, and answers an insert with `dyn:0`.
 
 **Next:** the short bench: the board boots, today's audio works, one compressor by ear with its meter.
+
+**Bench, 2026-12-22 (the user):** `dy1` flashed and on the board; the dynamics inserts load without error. The by-ear check is **deferred**: the only listening path would be the M2, and it has no room on today's fixed ports (it gets ports with D3's pool). It comes with D3's bench, where it is also D3's regression check of the dynamics through the new link. `d2c` is the fallback.

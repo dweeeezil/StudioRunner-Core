@@ -24,7 +24,7 @@ $lr   = "$root\src\lib\rtl"   # the library (submodule HDL-DSP-Library, library 
 $ls   = "$root\src\lib\sim"
 
 $mixcore = @("pcm_matrix_pkg","mixer_core_pkg","pcm_pack2stream","pcm_stream2pack",
-             "pcm_patch2stream","pcm_stream2patch","pcm_matrix",
+             "pcm_patch2stream","pcm_stream2patch","pcm_portpatch_in","pcm_portpatch_out","pcm_matrix",
              "pcm_gain","pcm_insert_loop","mixer_core") |
            ForEach-Object { "$rtl\$_.sv" }
 $mxsim   = "$sim\matrix_packed_sim.sv"   # the single matrix between the converters (matrix TBs)
@@ -48,12 +48,15 @@ $targets = [ordered]@{
   gain        = @("tb_pcm_gain",         "", @("$rtl\pcm_matrix_pkg.sv","$rtl\mixer_core_pkg.sv","$rtl\pcm_gain.sv","$lr\coef_flat_reader.sv","$ls\pcm_stream_monitor.sv","$sim\tb_pcm_gain.sv"))
   stream      = @("tb_pcm_stream",      "", @("$rtl\pcm_pack2stream.sv","$rtl\pcm_stream2pack.sv","$ls\pcm_stream_monitor.sv","$sim\tb_pcm_stream.sv"))
   patch       = @("tb_pcm_patch",        "", @("$rtl\pcm_patch2stream.sv","$rtl\pcm_stream2patch.sv","$lr\coef_flat_reader.sv","$ls\pcm_stream_monitor.sv","$sim\tb_pcm_patch.sv"))
+  portpatch   = @("tb_pcm_portpatch",    "", @("$rtl\pcm_portpatch_in.sv","$rtl\pcm_portpatch_out.sv","$lr\coef_flat_reader.sv","$ls\pcm_stream_monitor.sv","$sim\tb_pcm_portpatch.sv"))
   smooth_blocks = @("tb_smooth_blocks", "", @("$rtl\pcm_matrix_pkg.sv","$rtl\mixer_core_pkg.sv","$rtl\pcm_gain.sv","$rtl\pcm_matrix.sv","$lr\coef_flat_reader.sv","$lr\coef_smooth.sv","$sim\tb_smooth_blocks.sv"))
   regs        = @("tb_matrix_regs",      "", ($mixcore + @($mxsim,"$lr\coef_bank_ram.sv","$lr\axil_coef_window.sv","$rtl\matrix_regs_axil.sv","$sim\tb_matrix_regs.sv")))
   gainregs    = @("tb_gain_regs",        "", ($mixcore + @("$lr\coef_bank_ram.sv","$lr\axil_coef_window.sv","$rtl\gain_regs_axil.sv","$sim\tb_gain_regs.sv")))
   patchregs   = @("tb_patch_regs",       "", @("$rtl\pcm_patch2stream.sv","$rtl\pcm_stream2patch.sv","$lr\coef_bank_ram.sv","$lr\axil_coef_window.sv","$rtl\patch_regs_axil.sv","$sim\tb_patch_regs.sv"))
   peak        = @("tb_pcm_peak",         "", @("$lr\axil_coef_window.sv","$rtl\pcm_peak.sv","$rtl\peak_regs_axil.sv","$sim\tb_pcm_peak.sv"))
   link        = @("tb_pcm_link",       "", @("$rtl\async_fifo.sv","$rtl\pcm_link.sv","$sim\tb_pcm_link.sv"))
+  pool        = @("tb_pcm_pool_link",  "", @("$rtl\async_fifo.sv","$rtl\pcm_pool_link.sv","$ls\pcm_stream_monitor.sv","$sim\tb_pcm_pool_link.sv"))
+  poolregs    = @("tb_pcm_pool_regs",    "", @("$rtl\axil_reg_window.sv","$rtl\pcm_pool_regs_axil.sv","$sim\tb_pcm_pool_regs.sv"))
   mclk        = @("tb_media_clock_meter", "", @("$rtl\media_clock_meter.sv","$rtl\coef_bank_handoff.sv","$rtl\axil_stat_window.sv","$rtl\media_clock_stat_regs.sv","$sim\tb_media_clock_meter.sv"))
   steer       = @("tb_media_clock_steer", "", @("$rtl\axil_reg_window.sv","$rtl\media_clock_ctrl_regs.sv","$rtl\media_clock_steer.sv","$rtl\media_clock_meter.sv","$sim\tb_media_clock_steer.sv"))
   linkstat    = @("tb_link_stat_regs",   "", @("$rtl\coef_bank_handoff.sv","$rtl\axil_stat_window.sv","$rtl\pcm_link_stat_regs.sv","$sim\tb_link_stat_regs.sv"))
@@ -76,7 +79,11 @@ foreach ($name in $targets.Keys) {
   if ($Only -and ($Only -notcontains $name)) { continue }
   $top, $def, $files = $targets[$name]
   $dir = "$root\build\xsim_regress\$name"
-  if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+  # A snapshot's xsimk.exe may still be held (Defender scanning it): wait a little.
+  for ($t = 0; (Test-Path $dir) -and $t -lt 6; $t++) {
+      try { Remove-Item -Recurse -Force $dir -ErrorAction Stop } catch { Start-Sleep -Seconds 10 }
+  }
+  if (Test-Path $dir) { "{0,-12} FAIL (could not clear {1})" -f $name, $dir; $fails++; continue }
   New-Item -ItemType Directory -Force $dir | Out-Null
 
   # The LTC testbench's vectors come from its independent encoder, every run.

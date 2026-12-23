@@ -1,6 +1,6 @@
 # Proposal: device discovery, a port pool and a 48 × 32 × 32 core (2026-12-15)
 
-**State: PROPOSED, all questions answered (U1–U19, the user, 2026-12-15).** Nothing is built. Dynamics (step C) is paused for this. Next: D0.
+**State: D0, D1 and D2 DONE (2026-12-21/22); dynamics step C finished (Q8, image `dy1` on the board). D3 DECIDED (§15); its stage 1, the pool link's RTL, built and simulated.** All questions U1–U19 answered (the user, 2026-12-15).
 
 **Goal:** a user clicks a channel's source or destination and picks from every device the board can reach, by its real name, then picks a channel:
 
@@ -305,7 +305,7 @@ Each step ends in something that runs, and the bench check is the user's (as alw
 | **D2** | **AVDECC controller.** Discover, name and connect, for today's one listener and one talker stream. Media clock (Q5) if decided. | Linux | unchanged |
 | **D3** | **The wide link and the pool, core unchanged.** `pcm_pool_link`, 192 + 192 ports, the input patch over the pool, UIO + `libpcmpool`, the three bridges ported. Regression: everything that works today still works, through the new link. | PL + Linux | new |
 | **D4** | **The core to 48 × 32 × 32** (and the output patch, only if Q2 asks for it). Windows, router, meters, smoothing; the server's counts; regressions and mutants. | PL + server | new |
-| **D5** | **Many devices.** Several USB host devices at once (the 18i20 + the M2, one bridge and resampler each); the AVB engine and 8 + 8 streams (16 + 16 if the pool is 192 and the CPU allows), multi-device AVB once the switch is here; the computer at 16 in / 8 out. | Linux | D4's |
+| **D5** | **Many devices.** Several USB host devices at once (the 18i20 + the M2, one bridge and resampler each; *moved to D3 by PQ2, 2026-12-22*); the AVB engine and 8 + 8 streams (16 + 16 if the pool is 192 and the CPU allows), multi-device AVB once the switch is here; the computer at 16 in / 8 out. | Linux | D4's |
 | **D6** | **The app** (§8), from the controller spec. | app (user) | — |
 
 D1 and D2 give visible results on the current hardware before any FPGA work. D3 and D4 are split so that a regression points to either the link or the core, not both. They could be one bitstream if speed matters more (question Q7).
@@ -1091,3 +1091,186 @@ Tests: `test_avdecc_probe` (6), against our own entity through a stand-in socket
   - The board can't do the re-tick for it: macOS lets only its own controller connect its talker (ACMP 16, §14.11).
   - After the re-tick, nothing had to be redone in the app, which is what the MAC-only fix is for.
 - **The D2 bench is complete.** Not shown on the bench, covered by tests: the "own controller" reason after a refused connect. The user chose to skip it, as it means breaking the Mac's input on purpose.
+
+---
+
+## 15. D3 plan: the wide link and the 192-port pool (2026-12-22, for the user's review)
+
+**State: DECIDED (the user, 2026-12-22): PQ1–PQ3 as recommended. Stage 1 DONE 2026-12-22 (§15.11), not committed.** Next: stage 2 (§15.7).
+
+**Already decided, not re-opened:**
+- A new wide DMA link replaces the three Audio Formatter links (U1, U7).
+- A pool of **192 ports each way** (U19).
+- D3 and D4 are **two bitstreams** (U17): D3 changes the link and the pool and leaves the mixing core at 20 × 20 × 20, so a fault points to the link, not the core.
+- devd hands out the ports (§5, §13). Its D3 table, one segment of 192 ports for every kind of device, is already written (`tools/devd_pool.py`, `D3`).
+- Dynamics step C was finished first (Q8). D3 starts from `dy1`, which is on the board.
+- No device-specific code (U10).
+
+**Goal:** every device the board can reach gets all its channels. With the pool, the 18i20 (20 + 20), the M2 (2 + 2), the computer (8 + 8) and the board's AVB stream (8 + 8) together use 38 ports of the 192 each way. Any of them can feed any of the core's 20 input channels, and any output channel can feed any of them.
+
+**What you'll notice afterwards:** the M2 has room, so there is a way to listen. Nothing changes in the app or the OSC API: since D1 a channel's source and destination are endpoints (a device's channel), and the server works out the port. The core still has 20 inputs, 20 buses and 20 outputs until D4.
+
+### 15.1 The shape
+
+```
+ Linux                                            PL
+ usbhost bridge (one per device) ─┐
+ usb bridge (the computer) ───────┼─ libpcmpool ─ /dev/fpgamixer-pool ─ rings in DDR ◄─DMA─► pcm_pool_link
+ avb engine (the board's streams) ┘                (mmap; read() waits                          │ ports as a stream,
+                                                    for the interrupt)                          │ 192 beats a frame
+                                                                                     input patch │ ▲ output patch
+                                                                                                 core 20 × 20 × 20
+```
+
+Today, three formatters, three ALSA cards, three status windows and the out-of-tree card driver carry 20 ports. After D3, one DMA engine, one memory area and one small driver carry 192 ports.
+
+### 15.2 The PL: `pcm_pool_link`
+
+One new front door (`src/rtl/pcm_pool_link.sv`). Like `pcm_link`, it knows AXI, its two clocks and nothing else: no devices, no patch, no core.
+
+- **Two rings in DDR, one per direction.** A ring holds `R` frames. A frame is 256 slots of 4 bytes (1 KB), of which 192 are used. The 1 KB stride keeps every frame inside one 4 KB page, so a burst never crosses a page (an AXI rule). It also leaves room for 256 ports without a new layout. With R = 1024 frames (21 ms), each ring is 1 MB.
+- **Samples:** one int32 per port, the 24-bit sample sign-extended, the same as the bridges' own format (ALSA's S24_LE) today. The bridges convert nothing new.
+- **Into the core (Linux → PL):** on the frame strobe for frame `f`, the engine reads the 192 words of frame `f + 2` from the ring (a burst of 768 bytes) into an async FIFO. It then writes zeros back over that frame in the ring. So a bridge that is late gives **silence, never old audio**, the same rule as today's link (an underrun is zeros). Every bridge is handled separately: one late bridge silences only its own ports.
+- **Out of the core (PL → Linux):** each frame's 192 output ports go through an async FIFO and are written to the ring at frame `f`.
+- **The frame counter:** a 32-bit count of frames, the ring's clock. Each frame `f` lives at slot `f mod R`. Linux reads it to know where the PL is. An interrupt every `K` frames (a register, 48 = 1 ms to start) wakes the bridges.
+- **Towards the core: a stream of ports.** The ports are delivered in the PCM **stream** contract that the core already uses inside: one beat per port, `s_ch` = the port number, 192 beats a frame. They fit in the 256 cycles a frame has (§3). There is no 4,608-bit packed bus, which 192 ports would need in today's packed contract: it would cost about 18,000 flip-flops and wide multiplexers, just to be thrown away in D4.
+- **Clocks:** the AXI side runs on `pl_clk0` (100 MHz), the ports on `mclk`. The only clock crossings are the two async FIFOs and the counter, as in `pcm_link`.
+- **DMA:** one AXI4 master, 128 bits, into `S_AXI_HPC0_FPD`, where the formatters are today. 768 bytes read and 2 × 768 bytes written per frame (the output ports, and the zeros) is about 110 MB/s in all, a small share of the port.
+- **Registers:** two 4 KB windows, one binding (`pcm_pool_regs_axil`). Built in stage 2 as two windows instead of one 8 KB window with two pages: each has the standard header, and the bridges map only the status window.
+  - `poolctl` at `0x8001_6000` (ID `0x5043_5001`), control, only for the driver: enable, the two ring addresses, `R` (RING_LOG2), `K` (IRQ_PERIOD), and a STATE word;
+  - `poolstat` at `0x8001_7000` (ID `0x5053_5001`), status, read-only, which the bridges and `mixer_hw.py` may map: the port count (CONFIG: 192), the frame counter, RX_NEXT, TX_LAST, and free-running counters for frames fetched, skipped, late and stale, frames written, dropped and overrun, AXI errors and interrupts.
+- **Size:** estimated at 3–4 k LUTs and 2–3 BRAMs. The three formatters and their interconnect, which go, were about 14.5 k LUTs (§2).
+
+### 15.3 The core's edges
+
+The middle of the core (levels, matrices, inserts, meters) doesn't change. Its two edges do, because they are where ports meet channels:
+
+- **Input patch** (`pcm_portpatch_in`, replacing `pcm_patch2stream`): it writes the frame's 192 port beats into a small memory, and in the next frame reads the port each input channel's `source` names. That adds one frame of latency (21 µs), and the core's timing stays exactly as today.
+- **Output patch** (`pcm_portpatch_out`, replacing `pcm_stream2patch`): each output channel's beat is written to the port its `destination` names. Then the 192 ports go out as a stream; a port no channel names is silence. The memory is cleared as it is read, so nothing is left over from the last frame.
+- **The patch windows** keep their addresses and meaning (0 = None, port + 1). The entries grow from 5 to 8 bits, so they reach 192.
+- **Timecode** listens to the input port stream (the beat whose `s_ch` is its port) instead of the packed bus. It works the same.
+- **The seam** (`docs/architecture_modules.md`): the front door ↔ core contract for I/O becomes the PCM stream of ports. It's written there before the RTL.
+
+### 15.4 Linux: the driver and `libpcmpool`
+
+- **A small driver of our own, `fpgamixer-pool`** (question PQ1). It replaces the card driver, `fpgamixer-link-card`, which goes:
+  - It allocates the two rings (`dma_alloc_coherent`, 2 MB) and programs page 0.
+  - It gives userspace `/dev/fpgamixer-pool`:
+    - `mmap`: the status page (read-only), the to-core ring (writable) and the from-core ring (read-only);
+    - `read()`/`poll()`: wait for the next interrupt, and say how many were missed.
+  - Every bridge opens it and waits on it; one interrupt wakes them all.
+  - About 250 lines, the size of today's card driver.
+  - *Why not UIO, as §2 said:* UIO maps memory as device memory on this CPU. It's slow, and a copy that isn't aligned faults. Our driver maps it as normal, uncached memory, which is what ordinary C code expects.
+- **`libpcmpool`** (C, a small library in `fpgamixer-bridge-core`):
+  - `pool_open`, then a block of ports per direction (first port, count).
+  - `pool_now`: the PL's frame, unwrapped to 64 bits.
+  - `pool_write`, frames ahead of the PL for my ports; `pool_read`, the frames the PL has finished, for my ports.
+  - `pool_wait`.
+  - It counts "late" (a write that arrives after the PL took the frame) and "lost" (a read more than `R` frames behind).
+  - A **simulated pool** (a thread acting as the PL over memory) for the tests on the VM, like the AVB engine's `link_sim.c`.
+
+### 15.5 The bridges
+
+All three move from their ALSA link card to the pool. Their other side (USB, the gadget, the network) doesn't change.
+
+| Bridge | Today | D3 |
+|---|---|---|
+| **usbhost** (one per device, template unit) | `hw:FPGAmixerLink3`, 4 ports | its block of the pool, any size the device has. The M2 and the 18i20 **at the same time**, each with all its channels (question PQ2) |
+| **usb** (the computer) | `hw:FPGAmixerLink`, 8 + 8 | a block of 8 + 8 (16 + 8 stays D5) |
+| **avb engine** (the board's stream) | `hw:FPGAmixerLink2`, 8 + 8 | a block of 8 + 8, through a new `link_pool.c` behind its existing `link.h` (8 + 8 streams stay D5) |
+
+- **`bridge_core`:** its link side becomes a pool side. The design stays the same: one `poll` over both sides, the queue held at a target, the servo, the xrun and stall handling. The queue is how far the bridge writes ahead of the PL's frame, and the targets start at today's values (8 ms). Lower latency can come later.
+- **devd** gives each bridge its block: the usbhost bridges in their arguments (as their card number today), the computer's and the AVB engine's in a ports file under `/run/fpgamixer`, written before devd starts them. Blocks never move while a bridge runs (PQ2 of D1).
+- **A card with an older state:** devd drops what it remembers of segments the bitstream doesn't have (today's `usbhost`, `computer`, `network`) and gives new blocks. The server's endpoints and routing are untouched, so a restored state keeps its routing.
+
+### 15.6 The server, the tools, the documents
+
+- **The server:** it reads the port count from `poolstat` (192) instead of its fixed 20; the patch entries grow to 8 bits. `mixer_hw.py`: `info`, `patch` and `health` read `poolstat` instead of the three link windows; the fixed `IO_PORTS` table goes (labels come from devices since D1). The health service the same. The simulator uses devd's `D3` table.
+- **No change to the OSC API or the app.** Only the health output changes (one link instead of three).
+- **The windows:** `poolctl` and `poolstat` are new. `linkstat` (`0x8000_1000`), `linkstat2` (`0x8000_4000`), `linkstat3` (`0x8000_C000`) and `formatter1–3` (`0x8010_0000`–`0x8012_0000`) go. Their addresses stay unused.
+- **Documents:** `architecture_modules.md` (the seam, the new front door), the OSC Standard's health section if it names the links, `docs/data/windows.toml` and the facts, the README's tables, and progress here.
+
+### 15.7 The stages
+
+1. **The seam, then the link's RTL.** `architecture_modules.md` first. Then `pcm_pool_link`, with an XSim testbench against a DDR model of our own that is slow and random in when it answers. Checks:
+   - every port lands in the right slot of the right frame;
+   - a late bridge gives zeros;
+   - the zero write-back;
+   - wraps of the ring and of the counter;
+   - the FIFOs on two clocks;
+   - AXI rules (no page crossing, bursts as declared).
+   Then mutants, as for the library blocks.
+2. **The core's edges and the platform.** The two port patches and timecode on the stream, with tests (`tb_pcm_patch` grows). `fpgamixer_top` with `P` = 192 and no `INCLUDE_LINK*`. The block design: the three formatters and `link_dma_smc` out, the pool link on HPC0 with one interrupt. Then a Vivado check build `d3chk`, compared with `dy1`.
+   - Expected LUTs: from 36.9 k to about 26 k.
+   - WNS stays positive.
+3. **Linux.**
+   - The driver and its device tree node. sdtgen is blocked here by Device Guard, so the SDT is derived by hand as for `dy1`, now with nodes removed as well as added.
+   - `libpcmpool` with its simulated pool, its tests and mutants.
+   - The three bridges ported, each tested on the VM against the simulated pool.
+   - devd's `D3` table and the ports files.
+   - The server, `mixer_hw.py`, health and the simulator, then the tools tests and mutants.
+4. **The image** (`gen-machine-conf` first: a new SDT always needs it), checked inside as before. Then the bench.
+
+### 15.8 The bench (the user, about 20 minutes)
+
+The state can be saved before flashing and put back after, as for `dy1`. The routing survives (§15.5).
+
+1. **Boot:** `mixer_hw.py info` shows `poolstat` with 192 ports, its frame counter running and no errors; the formatters and link windows are "not available".
+2. **The computer:** the Mac plays to the board over USB, and the app's meters move, as before.
+3. **AVB with the Mac,** as before. It may need the known untick and re-tick after the flash.
+4. **Both interfaces:** devd lists the M2 2 + 2 and the 18i20 20 + 20, all with ports, none "no room".
+5. **Listen:** route something (the Mac, over USB or AVB) through a channel to the M2's outputs, and hear it. **The first path to listen on.**
+6. **The dynamics by ear** (deferred from `dy1`): a compressor on that channel, its meter, removal back to the original sound. It is also D3's check of the dynamics through the new link.
+7. **After about 10 minutes:** `health` shows no late or lost frames, and each bridge's 10 s line is clean.
+
+### 15.9 Risks
+
+- **The DMA engine is new RTL, with an AXI master.** It's the main risk. Mitigations: the randomised DDR model, the mutants, and the counters on the board (late, dropped, AXI errors) to tell where a fault is.
+- **Everything moves at once** (PQ3). If the image is bad, the board has no audio at all. Mitigations: `dy1` is the fallback card; every bridge is tested against the simulated pool on the VM; each image is checked inside first.
+- **The deadline into the core:** the engine reads two frames ahead (42 µs), and DDR answers in about a microsecond, even with the CPU busy. "Late frames" would show it.
+- **CPU:** the 18i20 at 20 + 20 through our resampler is about 46 % of one core (§12.7); with the M2, the computer and the AVB engine, under half of the four cores.
+- **The hand-derived SDT** now removes nodes as well as adding them. Checked as before, by the `.hwh` memory map's differences against `dy1`.
+- **macOS and AVB after a reboot** (§14.8, known): the re-tick.
+
+### 15.10 Questions for the user
+
+| # | Question | My recommendation |
+|---|---|---|
+| PQ1 | How Linux reaches the rings: UIO (generic, as §2 said) or a small driver of our own? | **Our own driver.** UIO maps the rings as device memory on this CPU: slow, and a copy that isn't aligned crashes the bridge. Ours maps them as normal uncached memory, and replaces the card driver rather than adding one. About 250 lines. **Decided as recommended.** |
+| PQ2 | §9 put several USB interfaces at once in D5. With the pool they cost nothing more, as the bridges are already one per device (D1). Move "the M2 and the 18i20 together" into D3? | **Yes.** It's the setup you can actually use, and it's on D3's bench (step 4). D5 keeps the AVB engine's 8 + 8 streams and the computer at 16 + 8. **Decided as recommended.** |
+| PQ3 | Move all three bridges to the pool in one image, or build a transition bitstream that keeps the formatters next to the pool, and move them one at a time? | **All at once.** A transition bitstream would add a build and a bench, and code to keep both kinds of link working. The fallback is the `dy1` card, and each bridge is tested against the simulated pool first. **Decided as recommended.** |
+
+### 15.11 Progress
+
+**Stage 1 (2026-12-22): the seam and the pool link's RTL.**
+
+- **The seam, first:**
+  - `architecture_modules.md` §2.2: the port stream contract. It's §2.1's stream with `s_ch` as the port; every port once per frame; zeros for a frame not supplied; the output side's frame number read at the port-0 beat.
+  - §2.3: the rings. 1 KB frames of 256 slots, S24 in int32. The frame counter, `RX_NEXT` and `TX_LAST`. A bridge writes frame *g* only while `RX_NEXT` < *g* − 1 and *g* < `RX_NEXT` + `R`, and reads it once `TX_LAST` ≥ *g*. The driver zeroes the rings before enabling.
+  - The block table has the new front door.
+- **`src/rtl/pcm_pool_link.sv`** (+ `constraints/pcm_pool_link.xdc`), as §15.2:
+  - One AXI4 master, 128 bits, one burst of 48 beats per frame.
+  - Into the core: ring frame *f* + 2 fetched on strobe *f*, then zeroed in the ring. Each FIFO frame's first word carries the low 8 bits of its frame number, so a frame can only play on its own strobe: one not whole by its strobe is `late` (zeros), one that arrives after its strobe is `stale` (dropped).
+  - Out of the core: each output frame is taken whole or dropped whole, and written to the ring frame named by its port-0 frame number.
+  - While disabled, every frame is zeros and nothing moves on the bus.
+- **Two faults the testbench found, both fixed in the design:**
+  - When the fetcher fell behind (a stalled write channel), it skipped frames without zeroing their slots. Audio a bridge had written there played one ring lap later (frame 277 played frame 261). Now a frame that isn't fetched (behind, or no room) is still zeroed by a write-only job, and `RX_NEXT` passes a frame only once its slot is zero. More than a ring behind, it zeroes the last `R` frames, which cover every slot.
+  - A frame that was half in the FIFO at its strobe (a read that paused mid-burst) is late, then stale, and is dropped. The drop gave up as soon as the FIFO ran dry, so the frame's second half was left behind as junk (15 `rx_errors`). Now the drop waits for the rest, since the link always pushes whole frames.
+- **`src/sim/tb_pcm_pool_link.sv`** (XSim target `pool`; added to `sim.mk` too):
+  - Unrelated clocks. A DDR model that is random in every handshake, its read latency and the gaps between beats, and that checks the AXI rules.
+  - A bridge that writes the ring by §2.3's rule. Samples that carry their port and frame number, and random top bytes.
+  - Eight phases:
+    - A, disabled: zeros, no traffic;
+    - B, normal: 80 frames played, 80 output frames, 20 interrupts;
+    - C, the bridge skips every 7th frame: those 10 frames were silence;
+    - D, DDR reads 2.4 frames late: 33 late, 15 stale, 18 skipped. Then two quiet ring laps, which must be silence (an unzeroed skipped slot would show). Then 15 % of reads pause half-way for 2.2 frames, so a frame can be half in the FIFO at its strobe: 56 played, 14 late, 11 stale, and nothing half-played;
+    - E, the write channel stalls: 19 output frames dropped whole, then in order again;
+    - F, error responses counted, audio on;
+    - G, disable just as an output burst starts, with slow write responses: `busy` covers the burst and its response, then no traffic at all;
+    - H, enable again with other bases and a 32-frame ring.
+  - 514 strobes, so the 8-bit tags wrap. **PASS.**
+- **Mutants** (`scripts/mutants/d3_pool_link.json`): **25 of 27 killed.** The two that survive are marked `expect` in the spec:
+  - The frame-tag check at the strobe is unreachable. A wrongly numbered frame at the head would need a fetch skipped for no room while a later one is fetched first, and room only runs out with five frames queued. It stays as a cheap guard.
+  - `busy` without the write channel is equivalent: each writer stays busy until its own burst's response. Phase G checks that `busy` covers a burst and a slow response.
+  - Tooling: XSim was often blocked by Windows Defender here ("child exe not found"), so `mutate_sv.ps1` now tries a run three times and `xsim_regress.ps1` waits for a snapshot that is still held open. Neither counts as a verdict.
+- **Not yet:** the register windows (`poolctl`/`poolstat`, §15.2) and everything of stage 2.

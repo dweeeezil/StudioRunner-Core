@@ -130,10 +130,8 @@ Each section of the core (inputs, buses, outputs) has a pre-fader **insert point
 | Address | Size | Window | What | Status |
 |---|---|---|---|---|
 | `0x8000_0000` | 4 KB | `matrix` | input matrix (input -> bus since Phase 12) | Benched |
-| `0x8000_1000` | 4 KB | `linkstat` | PS-PL link #1 counters and FIFO watermarks | Benched |
 | `0x8000_2000` | 4 KB | `mclk` | mclk measured against the gPTP second | Benched |
 | `0x8000_3000` | 4 KB | `mclkctl` | mclk steering rate (MMCM fine phase shift) | Benched |
-| `0x8000_4000` | 4 KB | `linkstat2` | PS-PL link #2 (AVB) counters | Benched |
 | `0x8000_5000` | 4 KB | `busmatrix` | bus matrix (bus -> output) | Benched |
 | `0x8000_6000` | 4 KB | `inlevel` | input levels | Benched |
 | `0x8000_7000` | 4 KB | `buslevel` | bus levels | Benched |
@@ -141,7 +139,6 @@ Each section of the core (inputs, buses, outputs) has a pre-fader **insert point
 | `0x8000_9000` | 4 KB | `inmeter` | input peak meters (COMMIT = SNAP) | Benched |
 | `0x8000_A000` | 4 KB | `busmeter` | bus peak meters | Benched |
 | `0x8000_B000` | 4 KB | `outmeter` | output peak meters | Benched |
-| `0x8000_C000` | 4 KB | `linkstat3` | PS-PL link #3 (USB host) counters | Benched |
 | `0x8000_D000` | 4 KB | `inpatch` | input patch: each input channel's source port | Benched |
 | `0x8000_E000` | 4 KB | `outpatch` | output patch: each output channel's destination port | Benched |
 | `0x8000_F000` | 4 KB | `insert` | insert router tables (RETURN per channel, SOURCE per pool slot; rev 2 adds the dynamics KEY table, in progress) | Works |
@@ -150,9 +147,8 @@ Each section of the core (inputs, buses, outputs) has a pre-fader **insert point
 | `0x8001_2000` | 8 KB | `eqpool` | pool 1: EQ, 32 slots x 8 bands | Works |
 | `0x8001_4000` | 4 KB | `dynpool` | pool 2: dynamics, 32 slots (in progress) | In progress |
 | `0x8001_5000` | 4 KB | `dynmeter` | dynamics gain-reduction meters, one per slot (in progress) | In progress |
-| `0x8010_0000` | 64 KB | `formatter1` | AMD Audio Formatter #1, link #1 (USB device front door) | Benched |
-| `0x8011_0000` | 64 KB | `formatter2` | AMD Audio Formatter #2, link #2 (AVB front door) | Benched |
-| `0x8012_0000` | 64 KB | `formatter3` | AMD Audio Formatter #3, link #3 (USB host front door) | Benched |
+| `0x8001_6000` | 4 KB | `poolctl` | the port pool link's controls (D3): enable, the ring bases, the ring size, the interrupt period; for the driver only | In progress |
+| `0x8001_7000` | 4 KB | `poolstat` | the port pool link's status (D3): the frame counter, RX_NEXT, TX_LAST, counters; read-only | In progress |
 <!-- facts:windows:end -->
 
 ## Images
@@ -166,7 +162,8 @@ SD-card images are built on a Linux VM and kept in `build/sd/` (not in git). All
 | `p15e-hardening-20261026` | baseline | 2026-10-26 | `158f9344` |
 | `tc1-timecode-20261119` | fallback | 2026-11-19 | `8d114012` |
 | `d1-devices-20261221` | fallback | 2026-12-21 | `a2c27ff5` |
-| `d2c-avb-20261222` | on-board | 2026-12-22 | `6ae33a08` |
+| `d2c-avb-20261222` | fallback | 2026-12-22 | `6ae33a08` |
+| `dy1-dynamics-20261222` | on-board | 2026-12-22 | `9bbc52b7` |
 <!-- facts:images:end -->
 
 ## Repo layout
