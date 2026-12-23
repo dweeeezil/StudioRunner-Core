@@ -521,10 +521,11 @@ class StagedWriter:
     def start(self):
         threading.Thread(target=self._loop, name=self.name, daemon=True).start()
 
-    def schedule(self, key, rest):
-        """key has steps left: the next one after the wait."""
+    def schedule(self, key, rest, wait_s=None):
+        """key has steps left: the next one after the wait (wait_s, or the
+        driver's own)."""
         self.busy[key] = rest
-        self._heapq.heappush(self.heap, (self.now() + self.wait_s, key))
+        self._heapq.heappush(self.heap, (self.now() + (self.wait_s if wait_s is None else wait_s), key))
 
     def run_due(self, now):
         """Every wait that is over: the key's next write, or (its last) a new
@@ -642,7 +643,8 @@ def dyn_pool_type(slots, index, n_in, n_bus):
     """The dynamics (docs/dynamics_proposal_2026-11-22.md): 12 modules per
     slot (mixer_dyn), whose defaults are the identity (a compressor at 1:1).
     Keyed (the router's KEY table), linked through virtual groups, and a
-    removal waits mixer_dyn.FADE_S (the smoother and the 20 ms release)."""
+    removal waits at least mixer_dyn.FADE_S (the smoother and the 20 ms
+    release), a compressor's hold more (DynPoolDriver.settle_of)."""
     specs = mixer_dyn.module_specs(ModuleSpec, n_in, n_bus)
     return mixer_inserts.PoolType("dyn", slots, specs,
                                   {name: spec.default_value() for name, spec in specs.items()}, index,
@@ -654,7 +656,10 @@ class DynPoolDriver(StagedWriter):
     parameters and its link id -> its 14 words (mixer_dyn), only the slots
     that changed, one COMMIT per write. A mode change of a sounding slot
     goes through identity (mixer_dyn.steps): identity in the old mode at
-    once, the new words STEP_WAIT_S later (StagedWriter). direct=True (a
+    once, the new words settle_s(the old words) later (StagedWriter: a
+    compressor's hold too). settle_of(slot): how long the slot's latest
+    change from sounding to identity takes to be exact, for the removal's
+    wait (InsertWorker.fade_of). direct=True (a
     recall) writes the new words at once. link_of(slot) -> the slot's link
     id (build_inserts sets it; 0 = its own detector)."""
 
@@ -664,10 +669,19 @@ class DynPoolDriver(StagedWriter):
         self.backend = None
         self.link_of = lambda s: 0
         self.cur = {s: (0,) * 14 for s in range(slots)}   # the reset bank: all zero, identity
+        self.settle = {}                                  # slot -> settle_s of its last sounding words
 
     def _put(self, words, s, w):
         words.update(mixer_dyn.bank(s, w))
+        old = self.cur[s]
+        if not mixer_dyn.is_identity(w):
+            self.settle.pop(s, None)
+        elif not mixer_dyn.is_identity(old):
+            self.settle[s] = mixer_dyn.settle_s(old)
         self.cur[s] = tuple(w)
+
+    def settle_of(self, s):
+        return self.settle.get(s, mixer_dyn.BASE_WAIT_S)
 
     def _plan(self, words, s, new):
         steps = mixer_dyn.steps(self.cur[s], new)
@@ -676,9 +690,10 @@ class DynPoolDriver(StagedWriter):
         if not steps:
             self.busy.pop(s, None)
             return
+        wait = mixer_dyn.settle_s(self.cur[s])
         self._put(words, s, steps[0])
         if len(steps) > 1:
-            self.schedule(s, steps[1:])
+            self.schedule(s, steps[1:], wait)
         else:
             self.busy.pop(s, None)
 
@@ -1321,9 +1336,18 @@ class InsertWorker(threading.Thread):
             self.backends[t].write_hw(params)
 
     def fade_of(self, slots):
-        """How long these slots take to reach exact identity: their types'
-        fade_s (the dynamics: its release too), else FADE_S (the smoother)."""
-        return max([FADE_S] + [self.backends[t].ptype.fade_s for t, _s in slots])
+        """How long these slots take to reach exact identity, from the write
+        of their identity: their types' fade_s (the dynamics: its release
+        too), else FADE_S (the smoother); a driver that knows better
+        (settle_of: a compressor's hold) more."""
+        out = [FADE_S]
+        for t, s in slots:
+            b = self.backends[t]
+            out.append(b.ptype.fade_s)
+            drv = getattr(b, "driver", None)
+            if drv is not None and hasattr(drv, "settle_of"):
+                out.append(drv.settle_of(s))
+        return max(out)
 
     def execute(self, plan):
         import time as _t
@@ -1455,6 +1479,10 @@ def apply_topology(counts, state, push=True):
     ni, nb, no = (counts[z] for z in LEVEL_ZONES)
     BACKENDS[MATRIX_ZONE].set_shape(ni, nb)
     BACKENDS[BUS_MATRIX_ZONE].set_shape(nb, no)
+    dyn = BACKENDS.get("dyn")             # dyn_key offers the channels shown (hardware numbers)
+    if isinstance(dyn, PoolBackend) and "dyn_key" in dyn.ptype.modules:
+        dyn.ptype.modules["dyn_key"] = mixer_dyn.key_spec(
+            ModuleSpec, BACKENDS["inputChannel"].n, BACKENDS["busChannel"].n, ni, nb)
     MODEL = build_model(BACKENDS, MODEL.system)
     if METER_HUB is not None:
         METER_HUB.set_visible(counts)

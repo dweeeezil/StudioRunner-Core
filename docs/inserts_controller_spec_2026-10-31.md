@@ -10,7 +10,7 @@
 python3 osc_mixer_server.py --tcp-port 8000 --udp-port 8001
 ```
 
-The processor types today are **`gain`** (a trim in dB) and, since 2026-11-17, **`eq`** (an 8-band parametric EQ, §13). Dynamics etc. will arrive as further types, the same way. A controller written to this spec picks them up without changes, except for any processor-specific UI.
+The processor types today are **`gain`** (a trim in dB), since 2026-11-17 **`eq`** (an 8-band parametric EQ, §13), and since 2026-12-22 **`dyn`** (a compressor, expander or gate, §14). Further types will arrive the same way. A controller written to this spec picks them up without changes, except for any processor-specific UI.
 
 ---
 
@@ -266,3 +266,48 @@ The config lists them in that order (`eq_on`, then band 1's five, band 2's, …)
 - **A controller's EQ view:**
   - the curve can be drawn from the parameters with the standard formulas: Simper's trapezoidal SVF, the same as the mixer's;
   - the mixer has no curve or meter of its own for the EQ.
+
+## 14. The `dyn` type (2026-12-22)
+
+A compressor, expander or gate, with a sidechain key. Its pool zone is `dyn` (32 slots), with 12 modules per slot, all in `group` `dyn`, all `linked` except `dyn_key`:
+
+| Module | Type | Range | Default |
+|---|---|---|---|
+| `dyn_on` | bool | | 1 |
+| `dyn_mode` | enum, `optionLabels` | 0 Compressor, 1 Expander, 2 Gate | 0 (Compressor) |
+| `dyn_threshold` | float, dBFS | −60 … 0 | −20 |
+| `dyn_ratio` | float | 1 … 100 (100 = ∞:1) | 1 |
+| `dyn_knee` | float, dB | 0 … 24 (below 0.1, a hard knee) | 6 |
+| `dyn_attack` | float, ms | 0.05 … 200 | 10 |
+| `dyn_hold` | float, ms | 0 … 2,000 | 0 |
+| `dyn_release` | float, ms | 5 … 5,000 | 150 |
+| `dyn_range` | float, dB | −80 … 0 | −40 |
+| `dyn_makeup` | float, dB | 0 … +24 | 0 |
+| `dyn_key` | enum, `optionLabels` | "Self", then "Input 1" … and "Bus 1" … (below) | 0 (Self) |
+| `dyn_key_hpf` | float, Hz | 0 … 500 (0 = off) | 0 |
+
+The config lists them in that order, as the insert's echo does.
+
+- **The defaults are identity:** a compressor at 1:1. A new dynamics insert changes nothing until the ratio, range or makeup moves. The output is the input exactly with `dyn_on` 0, a compressor at 1:1, an expander at 1:1 or with range 0, or a gate with range 0, each with makeup 0.
+- **Compressor:**
+  - above `threshold`, the level rises by 1/`ratio` of what goes in; `knee` is the width of the soft knee around the threshold;
+  - `attack` is how fast the reduction comes in, `release` how fast it goes, `hold` how long the release waits;
+  - `range` is ignored.
+- **Expander:**
+  - below `threshold`, the level falls `ratio` times as fast as what goes in (ratios above 20 act as 20), by at most `range`;
+  - `attack` is how fast it opens, `release` how fast it closes, `hold` how long it stays open before closing.
+- **Gate:**
+  - it closes to `range` when the key falls 3 dB below `threshold`, and opens again when the key reaches `threshold` (a fixed 3 dB hysteresis, so it doesn't chatter);
+  - `ratio` and `knee` are ignored; `attack`, `release` and `hold` as for the expander.
+- **`makeup`** is a gain after the reduction, in every mode.
+- **The key** (`dyn_key`): what the detector listens to.
+  - "Self" (0) is the slot's own input. Otherwise an input channel or a bus, as it enters its own inserts (before them, pre-fader); a sidechain from an output isn't offered.
+  - The options follow `system/inputCount` and `busCount`, but **each channel keeps its number**: Input c is c, Bus b is the mixer's input count in hardware + b (in the 20-input build, Bus 1 is 21). So a stored key keeps its meaning when the counts change. A key on a channel that is hidden now keeps its value, but isn't offered.
+  - It never links: each member of a group keys from its own choice.
+  - Timing (informational): a key from the same zone is sample-exact; from an earlier zone (a bus keyed by an input) up to 8 samples early, from a later one up to 9 samples late. Detection doesn't hear either.
+- **`key_hpf`** high-passes the key, 12 dB per octave (Q 0.71), so bass doesn't drive the detector; 0 is off. The audio itself isn't filtered.
+- **Linked detectors:** dynamics inserts at the same position on the members of a virtual group share one detector. The loudest member drives them all, so a stereo pair keeps its image. Nothing for the controller to do; at most 31 such links.
+- **Changing the mode** sounds about 0.35 s later: the mixer fades the slot to identity in its old mode, switches, and fades in the new settings, so there is never a jump. A compressor's `hold` adds to that wait. The echo comes at once, as always. Other changes glide over a few ms. A snapshot recall switches at once.
+- **Removing a dynamics insert** waits the same: the slot fades to identity (about 0.35 s, plus a compressor's hold), then leaves the chain.
+- **Latency:** none beyond the insert point's fixed `delayFrames`; there is no lookahead.
+- **The meter:** the zone `dyn`, mask bit 3 of `meter/subscribe`, one value per **slot** (32): the gain reduction in 0.01 dB, 0 or more, without the makeup. A controller finds a channel's dynamics from its `inserts` (`dyn:<slot>`); a channel with two dynamics inserts has two meters.

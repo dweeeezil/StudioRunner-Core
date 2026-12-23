@@ -35,6 +35,33 @@ class Scale(unittest.TestCase):
         self.assertEqual(mm.zones_from_mask(0b1000 | 0b1, have), ["inputChannel"])   # unknown bits
 
 
+class Reductions(unittest.TestCase):
+    """The zone 'dyn' (dynamics step C, Q-C2/Q-C3): a gain reduction per slot."""
+
+    def test_the_scale(self):
+        self.assertEqual(mm.reduction_centibels(0), 0)
+        self.assertEqual(mm.reduction_centibels(1 << 16), 602)            # one log2 unit: 6.02 dB
+        self.assertEqual(mm.reduction_centibels(123849), 1138)            # tb_top_windows' meter
+        self.assertEqual(mm.reduction_centibels(-7), 0)                   # never a negative reduction
+        self.assertEqual(mm.reduction_centibels(-1000), 0)                # (-7 still rounds to 0 by itself)
+        self.assertEqual(mm.reduction_centibels(1 << 40), 32767)          # clamped, never wraps
+
+    def test_the_same_as_mixer_dyns(self):
+        import mixer_dyn
+        for raw in list(range(-3, 400)) + [1 << 16, 123849, 587582, 2096497, 1 << 30]:
+            self.assertEqual(mm.reduction_centibels(raw), mixer_dyn.reduction_centibels(raw), raw)
+
+    def test_the_blob_uses_the_reduction_scale_for_dyn_only(self):
+        self.assertEqual(mm.meter_blob(7, [0, 1 << 16], "dyn"), struct.pack(">Ihh", 7, 0, 602))
+        self.assertEqual(mm.meter_blob(7, [0, 1 << 22], "inputChannel"), struct.pack(">Ihh", 7, -32768, -602))
+
+    def test_mask_bit_3(self):
+        have = {"inputChannel": 4, "dyn": 32}
+        self.assertEqual(mm.zones_from_mask(0b1000, have), ["dyn"])
+        self.assertEqual(mm.zones_from_mask(0b1001, have), ["inputChannel", "dyn"])
+        self.assertEqual(mm.METER_ZONES[3], "dyn")
+
+
 class Synthetic(unittest.TestCase):
     def test_follows_level(self):
         levels = {("inputChannel", 0): 0.0, ("inputChannel", 1): -90.0, ("inputChannel", 2): 6.0}

@@ -233,7 +233,7 @@ Meters stream over UDP, mixer → controller, separate from TCP control. The con
 /<name>/meter/subscribe     <port:int> <rateHz:int> <zoneMask:int>
 ```
 
-- `zoneMask`: bit 0 `inputChannel`, bit 1 `busChannel`, bit 2 `outputChannel`. Bits for zones the mixer doesn't have are ignored.
+- `zoneMask`: bit 0 `inputChannel`, bit 1 `busChannel`, bit 2 `outputChannel`, bit 3 `dyn` (the dynamics' gain reductions, below). Bits for zones the mixer doesn't have are ignored.
 - The mixer streams to the **source IP of the TCP connection**, at `port`.
 - `rateHz` is clamped to 1–120. Controllers default to 30.
 - **Lease:** a subscription expires 5 s after the last `subscribe`. Controllers re-send every 2 s while connected. `zoneMask` 0 unsubscribes at once. Closing the TCP connection ends the subscription.
@@ -250,6 +250,7 @@ Meters stream over UDP, mixer → controller, separate from TCP control. The con
 - `sequence` is per zone per subscriber: it starts at 0 when the subscription starts, increments by 1 per message and wraps at 2³². A message that is dropped still uses its number, so gaps are visible.
 - The peak is the highest since the previous message for that zone (nothing between two ticks is lost).
 - Tap point: post-DSP of that zone. Reserved for later: `meter/<zone>_pre`.
+- **The zone `dyn`** (with the insert type `dyn`): one value per dynamics **slot** (`N` = the pool's `count`), the gain reduction in 0.01 dB, 0 or more (0 = none), without the makeup; never `-32768`. The highest since the previous message, as for peaks.
 
 ## Channel names
 
@@ -397,7 +398,7 @@ Optional (config `capabilities` contains `"inserts"`). DSP processors live in **
   - top-level `"inserts": { "maxPerChannel": K, "types": [...], "delayFrames": n }`;
   - one zone per type, named by it, `{ "count": <slots>, "modules": [...], "kind": "pool" }`, indexed by slot like a channel zone (a controller accepts unknown zone names that say `"kind": "pool"`);
   - the channel zones list the module `inserts` (`string`, `linked`).
-  - A processor module's `default` is its identity (no effect on the audio). Today: type `gain`, module `gain_level` (dB, default 0); and type `eq` (since 17 Nov 2026), an 8-band parametric EQ: `eq_on`, and per band `eq_bandN_on`, `_type` (Peak, Low shelf, High shelf, High-pass, Low-pass), `_freq`, `_gain`, `_q`, all flat by default (the controller spec, §13).
+  - A processor module's `default` is its identity (no effect on the audio). Today: type `gain`, module `gain_level` (dB, default 0); and type `eq` (since 17 Nov 2026), an 8-band parametric EQ: `eq_on`, and per band `eq_bandN_on`, `_type` (Peak, Low shelf, High shelf, High-pass, Low-pass), `_freq`, `_gain`, `_q`, all flat by default (the controller spec, §13); and type `dyn` (since 22 Dec 2026), a compressor, expander or gate: `dyn_on`, `dyn_mode`, `dyn_threshold`, `dyn_ratio`, `dyn_knee`, `dyn_attack`, `dyn_hold`, `dyn_release`, `dyn_range`, `dyn_makeup`, `dyn_key` (the sidechain: Self, an input or a bus, by their hardware numbers; never linked), `dyn_key_hpf`; identity by default (a compressor at 1:1; the controller spec, §14).
 - **`inserts`** is the chain in signal order: entries `<type>:<slot>` separated by spaces; `""` = none. Canonical form (echo, get, config, snapshots): every entry with its slot, one space apart.
 - **A set replaces the whole chain:**
   - an entry with a slot keeps that insert (it must be this channel's);
@@ -530,3 +531,4 @@ Optional: a mixer may not implement it, and controllers then fall back to TCP st
 - **18 Nov 2026:** *Timecode* (the `timecode` command kind, `system/timecodeSource`, the `"timecode"` capability). Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/timecode_proposal_2026-11-18.md`; the controller's spec is `docs/timecode_controller_spec_2026-11-18.md`.
 - **21 Dec 2026:** *Devices* (the config's `devices` array, the `"devices"` capability, the `device` command kind: `device/alias`, `device/label`, `device/forget`), *I/O patch* and *Timecode* by endpoint instead of by port (still enum options with labels, so a controller that follows the config needs no change), `config/changed` when the devices change, *Channel colours* (the `color` module). Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/discovery_proposal_2026-12-15.md` (§5, §7, §13; colours §13.3a); the controller's spec is `docs/devices_controller_spec_2026-12-21.md`.
 - **21 Dec 2026 (AVB devices):** *Devices*: `avb` devices from the mixer's own AVDECC controller; the state `available`; the keys `streams` and `sharesOutputsWith`; the clock modes `own` and `mismatch`; `device/connect` and `device/disconnect`. *I/O patch*: endpoints that are one output (AVB listeners of the mixer's one talker stream) count as one for the move rule. The reference server's "Network (AVB)" device is gone: its ports belong to whichever AVB devices are connected. Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/discovery_proposal_2026-12-15.md` §14 (DQ1, DQ2).
+- **22 Dec 2026:** *Inserts*: the type `dyn` (12 modules, a sidechain key; the controller spec, §14). *Metering*: the zone `dyn`, mask bit 3, a gain reduction per slot. Additive, `schemaVersion` stays 1. Decided in FPGAmixer `docs/dynamics_proposal_2026-11-22.md` (Q-C2, Q-C3, §11.6).

@@ -2,6 +2,8 @@
 
 **State: DECIDED 2026-11-22 (Q1–Q8, §8, §10). Step A done (§9). Step B built and verified in simulation the same day (§10.1: bit-exact in RTL and on the synthesized netlist, mutants 22/22, 11 DSPs, WNS +2.9 ns at 100 MHz; committed in the library f11fe2f and here; pushed 2026-12-14). Step C planned in §11 and decided (Q-C1 … Q-C3 as recommended). Its code was started 2026-11-22 and is committed as work in progress on branch `dynamics-step-c` (2026-12-14): not yet simulated or tested, no Python tests yet.**
 
+**Resumed 2026-12-22** (the user, Q8 of `discovery_proposal_2026-12-15.md`): step C is finished and verified before device discovery's D3. Progress in §11.6.
+
 **Context:**
 - The roadmap's Phase 7 lists "EQ, dynamics, delay". The EQ is done (complete but untested, `eq_proposal_2026-11-17.md` §7.9).
 - Dynamics is the first block that needs a **second input** (a sidechain key). The library foundation planned for that (LF6, LF7: `library_foundation_proposal_2026-10-10.md` §5) before the insert architecture existed. §4 below revisits it in terms of the router.
@@ -368,3 +370,74 @@ The work in progress stopped the server from starting on a card in two ways. Bot
 **Tests:** the two server tests that predated the type now expect it in the simulated mixer (as §11.3 plans), using `reverb` for an unknown type. In `test_mixer_hw`: a two-pool bitstream gives gain and eq and no dynamics; a three-pool one gives all three, the dynamics driver included; four pools, or a third pool without its key table, are refused. On Linux: all 159 server tests, 384 other tool tests and the stress tests pass. The metering test of the three earlier failures passes again too. Not yet checked on the board: that comes with the next image.
 
 Nothing of step C's own checks (§11.3) is done by this.
+
+### 11.6 Finishing step C (from 2026-12-22)
+
+**Where the work in progress stands (measured 2026-12-22, on `dynamics-step-c` at `9c12010`):**
+
+- **The RTL is further along than "unverified" said.**
+  - The whole XSim regression passes, 20 of 20.
+  - `tb_insert_router` checks the KEY table: 1,092 key beats at 5/4/3 (both pools keyed, 217 not the input) and 12,288 at 20/20/20 (pool 2 keyed, 1,392 not the input), 0 errors.
+  - `tb_top_windows` checks the two new windows (ID, CONFIG), identity, makeup, a compressor keyed by itself and by input 15, its meter, a KEY entry read back, and removal.
+  - The eight router key mutants (`dyn_router_keys.json`) are all caught. One, "second keyed pool's table overlaps the first", is caught only because elaboration fails, not by a check: still to look into.
+- **The server is written:**
+  - `mixer_dyn.py` (coefficients, words, identity, the plans);
+  - `DynPoolDriver` on the shared `StagedWriter` (Q-C1);
+  - KEY entries and link ids in `mixer_inserts`, `dyn_key`, the `dyn` meter zone, and the three pools in `mixer_hw`.
+  - All tools tests pass (775 on Linux), but **none of these are tested directly yet**: no `test_mixer_dyn`, and `test_mixer_inserts` and `test_mixer_meters` don't test the dynamics parts.
+- **The library** is unchanged since `f11fe2f`, which was verified on 2026-11-22 (bit-exact in RTL and on the netlist, mutants 22/22).
+- **Not done:** the Vivado check, the image, and the controller spec and OSC Standard.
+
+**The elaboration-only mutant, looked into:**
+- "Second keyed pool's table overlaps the first" makes `kidx` always 0, so with two keyed pools both key readers drive the same table address.
+- Vivado refuses that: `variable 'tab_addr[30]' might have multiple concurrent drivers` (insert_router.sv:386). The fault can't be built, so the catch is deterministic, not luck.
+- In the build (one keyed pool) `kidx` is 0 anyway, so there the mutant is equivalent.
+
+**A finding, and the user's decision (2026-12-22): a compressor's hold delays a removal.**
+- In compressor mode the hold holds the release back, and a hold already counting runs out whatever the new words say (`hold` 0 at identity only takes effect at the next reload).
+- Measured in the library's bit-true model at the slowest settings: identity is exact after 283 ms for a compressor without a hold and 291 ms for an expander or gate (their hold delays the other direction), but 777 ms with a 500 ms hold, about 2.3 s with 2 s. The wait was 0.30 s.
+- **Decided: the server waits for the hold** (no RTL or library change). `mixer_dyn.settle_s(words)` = 0.35 s (raised from 0.30 for margin), plus the hold if the words are a compressor's.
+  - A mode change waits `settle_s` of the words it leaves.
+  - `DynPoolDriver` records it whenever it takes a sounding slot to identity, and the removal's wait (`InsertWorker.fade_of`) asks the driver.
+
+**A gap against §11.2, fixed:** `dyn_key`'s options stayed at the hardware's channels when `inputCount` or `busCount` changed.
+- Now they follow the counts like `source`'s: "Self", the inputs and buses shown, **each by its hardware number** (Input c = c, Bus b = inputs + b). So a stored key keeps its meaning.
+- `apply_topology` refreshes the module before the model is rebuilt. A key on a channel that is hidden now keeps its value but can't be chosen.
+
+**Python tests (new):**
+- `test_mixer_dyn` (37):
+  - the copy against the library model word for word, over more than 700 settings (each module at its limits, every mode, on/off, key high-pass, links);
+  - in the bit-true model: every identity the server writes passes the input exactly (keyed by itself and by a full-scale key); what isn't identity acts; a removal is exact within `settle_s` for each mode at the slowest settings, a 500 ms hold needs the longer wait, the user's own release would be too slow;
+  - the plans; registers and the 23-bit words, including `tb_top_windows`' compressor and meter values;
+  - keys, the 12 modules, the meter scale;
+  - `DynPoolDriver` on a fake clock (waits, the hold, a change during a wait, a recall, link ids, `settle_of`, `fade_of`).
+- `test_mixer_inserts` (+13): KEY entries (layout, same-zone ages, the clamps, a missing channel, free slots, two keyed pools), link ids (sharing, stable order, positions, the 31 cap).
+- `test_osc_mixer_server` (+2): `dyn_key` following the counts; the `dyn` meter zone (32 values).
+- `test_mixer_meters` (+4): the reduction scale, the same as `mixer_dyn`'s, the blob, mask bit 3.
+
+**Mutants:** `scripts/mutants/dyn_server.json`, 43, over `mixer_dyn`, `DynPoolDriver` and its waits, `dyn_key`'s options, the KEY ages and link ids, and the meter scale.
+- First run: 41 caught. The two survivors were gaps in the test values: alpha's rounding edge (the mantissa rounds up to 2^17 at 682.6575 ms, 1365.325 ms …) and a negative reduction (−7 rounds to 0 by itself).
+- Both were added to the tests; then all 43 were caught.
+
+**All tools tests on Linux:** 834 pass (775 before; `test_mixer_dyn` runs against the library model there too). The RTL is unchanged since the regression above.
+
+**Docs:** `inserts_controller_spec_2026-10-31.md` §14 (the `dyn` type: the 12 modules and their ranges, the three modes, the key, links, the waits, the meter) and `FPGA Mixer OSC Standard.md` (mask bit 3 and the `dyn` meter zone, the type under *Inserts*, the change log). Checked against the code and the model; two of my sentences were wrong and are fixed: a key channel is heard **before** its own inserts (the router's history holds the core's send), and the gate closes 3 dB **below** the threshold and opens again at it.
+
+**Vivado `dy1chk`** (`create_project.tcl`, `build.tcl dy1chk`, from the working tree at `9c12010` + this step's server changes, which don't touch the RTL):
+
+| Item | `tc1` | `dy1chk` | |
+|---|---|---|---|
+| WNS | 3.715 ns | **3.217 ns** | pass |
+| WHS | 0.010 ns | **0.009 ns** | pass |
+| Failing paths | 0 | **0** | pass |
+| Critical warnings | 0 | **0** | pass |
+| Methodology | PASS | **PASS** | pass |
+| DSPs | 42 | **53** (+11: the block's, as OOC) | |
+| BRAM tiles | 33 | **44.5** (+11.5: the dynamics window's 11 lanes + shadow, the meters, the router's KEY copies) | |
+| LUTs | 30,904 | 36,944 (+6,040) | 52 % |
+| Registers | 41,656 | 45,789 (+4,133) | 32 % |
+
+- **The `eq1` lesson (a RAM trimmed by synthesis):** every memory of `u_pool_dyn` is LUT RAM and keeps at least its declared width in the routed design: `xbuf` and `kbuf` 24 of 24 bits (raw samples), `ctlbuf` 8 of 8, `hst_mem` 112 of 112, `bst_mem` 60 for 58 declared. The dynamics window's 11 lanes are 23 bits, the full word. Reports: `build/dy1chk_*.rpt`, `dy1chk_ram.rpt`, `dy1chk_dynbits.txt`.
+- XSA: `build/fpgamixer_dy1chk.xsa`.
+
+**Next:** the image (`dy1-dynamics`, on d2c's software), checked inside, then a short bench.

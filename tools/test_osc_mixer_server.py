@@ -1243,6 +1243,15 @@ class Metering(ServerCase):
         self.assertEqual(vals[2], -32768)                                # off: silence
         self.assertEqual(vals[1], -1500 - 600)
 
+    def test_the_dyn_zone_is_a_reduction_per_slot(self):
+        """Dynamics step C (Q-C2, Q-C3): mask bit 3, one value per dynamics
+        slot (32), the reduction in 0.01 dB; the simulator's is 0."""
+        c, u = self.tcp(), self.listener()
+        self.subscribe(c, u.getsockname()[1], mask=0b1000)
+        got = self.collect(u, 0.3)
+        self.assertEqual(set(got), {"dyn"})
+        self.assertEqual(got["dyn"][-1][1], [0] * 32)
+
     def test_floats_with_integral_values_are_accepted(self):
         c, u = self.tcp(), self.listener()
         c.send_message("/mixer/meter/subscribe", [float(u.getsockname()[1]), 30.0, 1.0])
@@ -2658,6 +2667,31 @@ class ChannelCounts(Phase15Case):
         self.assertEqual(self.echoes(a, "/mixer/set/system/outputCount", 1),
                          [("set/system/outputCount", 1.0), ("config/changed", [])])
         self.assertEqual(self.config(a)["zones"]["busMatrix"]["cols"], 1)
+
+    def test_dyn_key_offers_the_channels_shown_by_their_hardware_numbers(self):
+        """Dynamics step C (sec. 11.2): dyn_key's options follow the counts
+        like source's, each channel keeping its number, so a stored key
+        keeps its meaning; a hidden channel can't be chosen."""
+        a = self.tcp()
+        def key(d):
+            m = d["modules"]["dyn_key"]
+            return list(zip(m["options"], m["optionLabels"]))
+        self.assertEqual(key(self.config(a)), [(0.0, "Self")] + [(float(c), f"Input {c}") for c in range(1, 5)]
+                         + [(float(4 + b), f"Bus {b}") for b in range(1, 5)])
+        for ch in (0, 1):                                            # slots dyn:0, dyn:1
+            self.echoes(a, f"/mixer/set/inputChannel/{ch}/inserts", "dyn")
+        self.assertEqual(self.echoes(a, "/mixer/set/dyn/0/dyn_key", 6.0), [("set/dyn/0/dyn_key", 6.0)])  # Bus 2
+        self.echoes(a, "/mixer/set/system/inputCount", 2)
+        self.echoes(a, "/mixer/set/system/busCount", 1)
+        d = self.config(a)
+        self.assertEqual(key(d), [(0.0, "Self"), (1.0, "Input 1"), (2.0, "Input 2"), (5.0, "Bus 1")])
+        self.assertEqual(d["values"]["dyn/0/dyn_key"], 6.0)          # kept, though Bus 2 is hidden now
+        self.assertFalse(d["modules"]["dyn_key"].get("linked", False))   # absent = not linked
+        self.assertEqual(self.echoes(a, "/mixer/set/dyn/1/dyn_key", 5.0), [("set/dyn/1/dyn_key", 5.0)])  # Bus 1
+        a.send_message("/mixer/set/dyn/1/dyn_key", [3.0])           # Input 3: hidden
+        self.error(a, "dyn/1/dyn_key")
+        self.echoes(a, "/mixer/set/system/inputCount", 4)
+        self.assertEqual(key(self.config(a))[3], (3.0, "Input 3"))
 
     def test_an_unchanged_or_clamped_count_and_wrong_kinds(self):
         a = self.tcp()

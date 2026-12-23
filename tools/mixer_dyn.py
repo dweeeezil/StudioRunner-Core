@@ -22,11 +22,16 @@ IDENTITY (proposal sec. 2): dyn_on 0, a compressor at 1:1, an expander at
 the input exactly. At identity the slot's release is made at least as fast
 as REMOVE_RELEASE_MS (the user's Q8, 2026-11-22) and its hold 0, so a
 removal (fade to identity, then out of the chain) or a mode change reaches
-exact identity in about a quarter second, not after the user's own release.
+exact identity in about 0.3 s (measured in the bit-true model: 283 ms for
+a compressor, 291 ms for an expander or gate, at the slowest settings), not
+after the user's own release. A compressor's HOLD delays its release, and a
+hold already counting runs out whatever the new words say, so its wait is
+BASE_WAIT_S plus its hold: settle_s() (the user, 2026-12-22).
 
 MODE CHANGES (proposal sec. 2): from a sounding slot in one mode to another
 mode, through identity: steps() gives [the old mode at identity, the new
-words]; the server waits STEP_WAIT_S between them. Anything else at once.
+words]; the server waits settle_s(the old words) between them. Anything
+else at once.
 """
 
 import math
@@ -46,8 +51,9 @@ RHO_NONE = 31.99
 KEY_HPF_Q = math.sqrt(0.5)
 
 REMOVE_RELEASE_MS = 20.0              # Q8: the release at identity (removal, mode change)
-STEP_WAIT_S = 0.30                    # a mode change's wait at identity (smoother + 20 ms release)
-FADE_S = 0.30                         # a removal's wait before the slot leaves the chain
+BASE_WAIT_S = 0.35                    # identity is exact after this (smoother + 20 ms release; 291 ms worst)
+STEP_WAIT_S = BASE_WAIT_S             # a mode change's shortest wait at identity
+FADE_S = BASE_WAIT_S                  # a removal's shortest wait before the slot leaves the chain
 
 # the format (model/dynamics.py, lib_dynamics_pkg)
 LF, SF = 16, 12
@@ -218,6 +224,14 @@ def is_identity(w):
     return w[W_MAKEUP] == 0 and (w[W_RHO] == 0 or (mode_of(w) != GATE and w[W_S] == 0))
 
 
+def settle_s(w):
+    """Seconds from replacing the words w by an identity until the output is
+    exact: BASE_WAIT_S, plus a compressor's hold (it holds the release back,
+    and a count already running isn't cut short by the new hold 0)."""
+    hold = w[W_HOLD] / FS if mode_of(w) == COMP else 0.0
+    return BASE_WAIT_S + hold
+
+
 def steps(old, new):
     """The writes that take a slot from `old` to `new` (14 words each):
     [words now, words after a wait, ...]. [] if equal."""
@@ -246,6 +260,19 @@ def key_labels(n_in, n_bus):
     return ("Self",) + tuple(f"Input {c + 1}" for c in range(n_in)) + tuple(f"Bus {b + 1}" for b in range(n_bus))
 
 
+def key_spec(ModuleSpec, n_in, n_bus, shown_in=None, shown_bus=None):
+    """dyn_key's enum: "Self", then the inputs and buses the controllers see
+    (shown_in, shown_bus: system/inputCount and busCount; default all), each
+    by its HARDWARE number (Input c = c, Bus b = n_in + b), so a stored key
+    keeps its meaning when the counts change, as an endpoint does for source.
+    A key on a channel that is hidden now keeps its value (it isn't offered)."""
+    si = n_in if shown_in is None else max(0, min(int(shown_in), n_in))
+    sb = n_bus if shown_bus is None else max(0, min(int(shown_bus), n_bus))
+    opts = (0.0,) + tuple(float(c + 1) for c in range(si)) + tuple(float(n_in + 1 + b) for b in range(sb))
+    labels = ("Self",) + tuple(f"Input {c + 1}" for c in range(si)) + tuple(f"Bus {b + 1}" for b in range(sb))
+    return ModuleSpec("enum", options=opts, option_labels=labels, default=0.0, group="dyn", linked=False)
+
+
 def key_of(params, n_in, n_bus):
     """None (the slot's own input) or (zone, ch) for the router's KEY table.
     The numbering follows the hardware's channels, so a stored key keeps its
@@ -267,7 +294,6 @@ def module_specs(ModuleSpec, n_in, n_bus):
     member of a group keys from its own choice."""
     def f(unit, lo, hi, name):
         return ModuleSpec("float", unit=unit, min=lo, max=hi, default=DEFAULTS[name], group="dyn", linked=True)
-    labels = key_labels(n_in, n_bus)
     return {
         "dyn_on": ModuleSpec("bool", default=1.0, group="dyn", linked=True),
         "dyn_mode": ModuleSpec("enum", options=tuple(float(i) for i in range(len(MODES))),
@@ -280,8 +306,7 @@ def module_specs(ModuleSpec, n_in, n_bus):
         "dyn_release": f("ms", RELEASE_MIN, RELEASE_MAX, "dyn_release"),
         "dyn_range": f("dB", RANGE_MIN_DB, RANGE_MAX, "dyn_range"),
         "dyn_makeup": f("dB", 0.0, MAKEUP_MAX, "dyn_makeup"),
-        "dyn_key": ModuleSpec("enum", options=tuple(float(i) for i in range(len(labels))),
-                              option_labels=labels, default=0.0, group="dyn", linked=False),
+        "dyn_key": key_spec(ModuleSpec, n_in, n_bus),
         "dyn_key_hpf": f("Hz", 0.0, KEY_HPF_MAX, "dyn_key_hpf"),
     }
 

@@ -1,0 +1,260 @@
+[
+ {
+  "name": "alpha's time constant off",
+  "file": "tools/mixer_dyn.py",
+  "old": "    return 1.0 - math.exp(-1.0 / (ms * 1e-3 * fs))",
+  "new": "    return 1.0 - math.exp(-1.0 / (ms * 1e-4 * fs))"
+ },
+ {
+  "name": "alpha word never renormalised",
+  "file": "tools/mixer_dyn.py",
+  "old": "    if mant >= 1 << AMB:\n        p -= 1",
+  "new": "    if False:\n        p -= 1"
+ },
+ {
+  "name": "compressor slope off",
+  "file": "tools/mixer_dyn.py",
+  "old": "else 1.0 - 1.0 / r\n",
+  "new": "else 1.0 - 1.0 / (r + 1)\n"
+ },
+ {
+  "name": "compressor attack and release swapped",
+  "file": "tools/mixer_dyn.py",
+  "old": "        a_inc, a_dec = alpha(attack_ms, fs), alpha(release_ms, fs)",
+  "new": "        a_inc, a_dec = alpha(release_ms, fs), alpha(attack_ms, fs)"
+ },
+ {
+  "name": "expander ratio not clamped",
+  "file": "tools/mixer_dyn.py",
+  "old": "(min(max(ratio, 1.0), EXP_RATIO_MAX) - 1.0)",
+  "new": "(max(ratio, 1.0) - 1.0)"
+ },
+ {
+  "name": "a narrow knee not hard",
+  "file": "tools/mixer_dyn.py",
+  "old": "w = knee_db / LOG2DB if knee_db >= KNEE_MIN_DB else 0.0",
+  "new": "w = knee_db / LOG2DB if knee_db > 0.0 else 0.0"
+ },
+ {
+  "name": "key high-pass k = q",
+  "file": "tools/mixer_dyn.py",
+  "old": "        k = 1.0 / KEY_HPF_Q",
+  "new": "        k = KEY_HPF_Q"
+ },
+ {
+  "name": "off keeps its makeup",
+  "file": "tools/mixer_dyn.py",
+  "old": "        c.update(s=0.0, rho=0.0, makeup=0.0)",
+  "new": "        c.update(s=0.0, rho=0.0)"
+ },
+ {
+  "name": "control word's link at bit 2",
+  "file": "tools/mixer_dyn.py",
+  "old": "    w[W_CTL] = (c[\"link\"] << 3)",
+  "new": "    w[W_CTL] = (c[\"link\"] << 2)"
+ },
+ {
+  "name": "a compressor at 1:1 not identity",
+  "file": "tools/mixer_dyn.py",
+  "old": "        return _p(params, \"dyn_ratio\") <= 1.0",
+  "new": "        return _p(params, \"dyn_ratio\") < 1.0"
+ },
+ {
+  "name": "identity's release not forced fast",
+  "file": "tools/mixer_dyn.py",
+  "old": "        w[W_ADEC] = fast if w[W_ADEC] != 0 else 0",
+  "new": "        pass"
+ },
+ {
+  "name": "identity keeps the hold",
+  "file": "tools/mixer_dyn.py",
+  "old": "    w[W_HOLD] = 0\n    return tuple(w)",
+  "new": "    return tuple(w)"
+ },
+ {
+  "name": "a gate with range is identity",
+  "file": "tools/mixer_dyn.py",
+  "old": "(w[W_RHO] == 0 or (mode_of(w) != GATE and w[W_S] == 0))",
+  "new": "(w[W_RHO] == 0 or w[W_S] == 0)"
+ },
+ {
+  "name": "a mode change not through identity",
+  "file": "tools/mixer_dyn.py",
+  "old": "    if mode_of(old) != mode_of(new) and not is_identity(old):\n        return [identity_words(old), new]",
+  "new": "    if False:\n        return [identity_words(old), new]"
+ },
+ {
+  "name": "the wait ignores a compressor's hold",
+  "file": "tools/mixer_dyn.py",
+  "old": "    hold = w[W_HOLD] / FS if mode_of(w) == COMP else 0.0",
+  "new": "    hold = 0.0"
+ },
+ {
+  "name": "every mode's hold in the wait",
+  "file": "tools/mixer_dyn.py",
+  "old": "    hold = w[W_HOLD] / FS if mode_of(w) == COMP else 0.0",
+  "new": "    hold = w[W_HOLD] / FS"
+ },
+ {
+  "name": "the base wait 0.25 s",
+  "file": "tools/mixer_dyn.py",
+  "old": "BASE_WAIT_S = 0.35 ",
+  "new": "BASE_WAIT_S = 0.25 "
+ },
+ {
+  "name": "register's entry stride",
+  "file": "tools/mixer_dyn.py",
+  "old": "    return (2 * slot + entry) * NL + lane",
+  "new": "    return (slot + entry) * NL + lane"
+ },
+ {
+  "name": "signed words not masked",
+  "file": "tools/mixer_dyn.py",
+  "old": "    return {register(slot, j): int(x) & ((1 << CW) - 1) for j, x in enumerate(w)}",
+  "new": "    return {register(slot, j): int(x) for j, x in enumerate(w)}"
+ },
+ {
+  "name": "a bus key one off",
+  "file": "tools/mixer_dyn.py",
+  "old": "        return (\"busChannel\", i - 1 - n_in)",
+  "new": "        return (\"busChannel\", i - n_in)"
+ },
+ {
+  "name": "buses numbered by the shown inputs",
+  "file": "tools/mixer_dyn.py",
+  "old": "tuple(float(n_in + 1 + b) for b in range(sb))",
+  "new": "tuple(float(si + 1 + b) for b in range(sb))"
+ },
+ {
+  "name": "the key ignores the counts",
+  "file": "tools/mixer_dyn.py",
+  "old": "    si = n_in if shown_in is None else max(0, min(int(shown_in), n_in))",
+  "new": "    si = n_in"
+ },
+ {
+  "name": "the key linked",
+  "file": "tools/mixer_dyn.py",
+  "old": "option_labels=labels, default=0.0, group=\"dyn\", linked=False)",
+  "new": "option_labels=labels, default=0.0, group=\"dyn\", linked=True)"
+ },
+ {
+  "name": "dyn's meter scale off",
+  "file": "tools/mixer_dyn.py",
+  "old": "    return max(0, min(32767, _r(raw * LOG2DB * 100.0 / (1 << LF))))",
+  "new": "    return max(0, min(32767, _r(raw * LOG2DB * 100.0 / (1 << SF))))"
+ },
+ {
+  "name": "the driver doesn't record the settle",
+  "file": "tools/osc_mixer_server.py",
+  "old": "            self.settle[s] = mixer_dyn.settle_s(old)",
+  "new": "            pass"
+ },
+ {
+  "name": "the driver keeps an old settle",
+  "file": "tools/osc_mixer_server.py",
+  "old": "            self.settle.pop(s, None)",
+  "new": "            pass"
+ },
+ {
+  "name": "a mode change waits the default",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        wait = mixer_dyn.settle_s(self.cur[s])",
+  "new": "        wait = None"
+ },
+ {
+  "name": "the removal's wait ignores the driver",
+  "file": "tools/osc_mixer_server.py",
+  "old": "                out.append(drv.settle_of(s))",
+  "new": "                pass"
+ },
+ {
+  "name": "the counts don't refresh dyn_key",
+  "file": "tools/osc_mixer_server.py",
+  "old": "    if isinstance(dyn, PoolBackend) and \"dyn_key\" in dyn.ptype.modules:",
+  "new": "    if False:"
+ },
+ {
+  "name": "the scheduler ignores a wait",
+  "file": "tools/osc_mixer_server.py",
+  "old": "(self.wait_s if wait_s is None else wait_s)",
+  "new": "self.wait_s"
+ },
+ {
+  "name": "a recall goes through identity",
+  "file": "tools/osc_mixer_server.py",
+  "old": "                new = mixer_dyn.words(p, self.link_of(s))\n                if direct:",
+  "new": "                new = mixer_dyn.words(p, self.link_of(s))\n                if False:"
+ },
+ {
+  "name": "the driver drops the link",
+  "file": "tools/osc_mixer_server.py",
+  "old": "                new = mixer_dyn.words(p, self.link_of(s))",
+  "new": "                new = mixer_dyn.words(p, 0)"
+ },
+ {
+  "name": "key age's zone offset reversed",
+  "file": "tools/mixer_inserts.py",
+  "old": "(ZONES.index(zone) - ZONES.index(kz)) * (self.k + 1)",
+  "new": "(ZONES.index(kz) - ZONES.index(zone)) * (self.k + 1)"
+ },
+ {
+  "name": "key age ignores the position",
+  "file": "tools/mixer_inserts.py",
+  "old": "age = self.k - n + pos + (",
+  "new": "age = self.k - n + ("
+ },
+ {
+  "name": "key age not clamped",
+  "file": "tools/mixer_inserts.py",
+  "old": "max(0, min(self.k, age))",
+  "new": "age"
+ },
+ {
+  "name": "a key the mixer lacks used",
+  "file": "tools/mixer_inserts.py",
+  "old": "                    if not 0 <= int(kc) < self.n.get(kz, 0):\n                        continue",
+  "new": "                    if False:\n                        continue"
+ },
+ {
+  "name": "keyed pools in reverse order",
+  "file": "tools/mixer_inserts.py",
+  "old": "keyed = sorted((p.index, t) for t, p in self.pools.items() if p.keyed)",
+  "new": "keyed = sorted(((p.index, t) for t, p in self.pools.items() if p.keyed), reverse=True)"
+ },
+ {
+  "name": "a lone slot gets a link",
+  "file": "tools/mixer_inserts.py",
+  "old": "if len(sets[key]) < 2 or nid == 31:",
+  "new": "if nid == 31:"
+ },
+ {
+  "name": "link ids past 31",
+  "file": "tools/mixer_inserts.py",
+  "old": "if len(sets[key]) < 2 or nid == 31:",
+  "new": "if len(sets[key]) < 2:"
+ },
+ {
+  "name": "links ignore the position",
+  "file": "tools/mixer_inserts.py",
+  "old": "sets.setdefault((ZONES.index(zone), g, pos), []).append(s)",
+  "new": "sets.setdefault((ZONES.index(zone), g, 0), []).append(s)"
+ },
+ {
+  "name": "a reduction may go negative",
+  "file": "tools/mixer_meters.py",
+  "old": "    return max(0, min(32767, int(math.floor(raw * LOG2_CENTIDB + 0.5))))",
+  "new": "    return min(32767, int(math.floor(raw * LOG2_CENTIDB + 0.5)))"
+ },
+ {
+  "name": "dyn's blob in dBFS",
+  "file": "tools/mixer_meters.py",
+  "old": "    enc = reduction_centibels if zone in REDUCTION_ZONES else centibels",
+  "new": "    enc = centibels"
+ },
+ {
+  "name": "the identity in the old mode at once skipped",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        wait = mixer_dyn.settle_s(self.cur[s])\n        self._put(words, s, steps[0])",
+  "new": "        wait = mixer_dyn.settle_s(self.cur[s])\n        self._put(words, s, steps[-1])"
+ }
+]

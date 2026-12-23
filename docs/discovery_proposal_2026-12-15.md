@@ -325,7 +325,7 @@ D1 and D2 give visible results on the current hardware before any FPGA work. D3 
 | ~~Q5~~ | Should the board, as controller, set other AVB devices to its clock? | **Yes**, it's the brain. A talker that can't follow is shown as `mismatch` rather than resampled. |
 | ~~Q6~~ | Where is an input channel's direct out tapped? | **After its inserts, before its fader** (the usual recording tap). |
 | ~~Q7~~ | D3 and D4 as two bitstreams or one? | **Two.** Slower, but a fault is easier to place. |
-| ~~Q8~~ | The dynamics WIP is on `main` (unverified; three server tests failing until 2026-12-21), and D4 changes the router it touches. Finish dynamics step C first, or set it aside on its branch and build D3/D4 from the last verified state? | **D1 and D2 now** (software, no conflict). Decide before D3. |
+| ~~Q8~~ | The dynamics WIP is on `main` (unverified; three server tests failing until 2026-12-21), and D4 changes the router it touches. Finish dynamics step C first, or set it aside on its branch and build D3/D4 from the last verified state? | **D1 and D2 now** (software, no conflict). Decide before D3. **Decided (the user, 2026-12-22): finish dynamics step C first**, so that D3's bitstream and D4's router start from a verified core. |
 
 ---
 
