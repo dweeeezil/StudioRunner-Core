@@ -1,19 +1,24 @@
 [Unit]
-Description=FPGAmixer AVB engine: AAF streams <-> link #2 (FPGAmixerLink2)
+Description=FPGAmixer AVB engine: AAF streams <-> the port pool
 # Design: docs/avb_engine_proposal_2026-12-21.md (step E3). What to receive and
 # send is in /run/fpgamixer/avb-streams, written by fpgamixer-avb-net at boot and
 # by avb_entityd on every change; the engine notices changes by itself, so
-# nothing has to restart it. Its clock is the network's (/dev/ptp0).
+# nothing has to restart it. Its clock is the network's (/dev/ptp0). Its ports
+# in the pool (D3) are fpgamixer-devd's: /run/fpgamixer/ports/network.env.
 Requires=fpgamixer-avb-net.service
-After=fpgamixer-avb-net.service sound.target
+After=fpgamixer-avb-net.service fpgamixer-devd.service sound.target
 Conflicts=fpgamixer-avb-bridge.service
 # so that the bridge has let go of the link's sound card before the engine opens
 # it (2026-12-21: "Device or resource busy", then the restart a second later)
 After=fpgamixer-avb-bridge.service
+# Retry for ever: at boot it may start before devd has written its ports file,
+# and with RestartSec=1 systemd's default limit (5 starts in 10 s) would give up.
+StartLimitIntervalSec=0
 
 [Service]
 # root: AF_PACKET sockets, real-time priority
-ExecStart=/usr/bin/fpgamixer-avb-engine
+EnvironmentFile=/run/fpgamixer/ports/network.env
+ExecStart=/usr/bin/fpgamixer-avb-engine $POOL_ARGS
 Restart=always
 # soon: the Mac stops sending when our stream is away for long
 RestartSec=1

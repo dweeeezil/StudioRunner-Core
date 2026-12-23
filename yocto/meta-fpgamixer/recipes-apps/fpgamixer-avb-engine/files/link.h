@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 /*
  * link.h: the engine's audio side: blocks of audio to and from the core, at
- * the core's pace. link_alsa.c is the FPGA link card; the tests have a
- * made-up one (link_sim.c). The port pool (D3) will be another.
+ * the core's pace. link_pool.c is the port pool (D3, the image's);
+ * link_alsa.c an FPGA link card (before D3); the tests have a made-up one
+ * (link_sim.c).
  *
  * Samples are int32_t holding 24 bits, interleaved. Each direction is used by
  * one thread. A direction that breaks is restarted here and counted.

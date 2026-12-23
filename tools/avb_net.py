@@ -74,7 +74,8 @@ VLAN_TAG = 4
 FCS = 4
 PREAMBLE_SFD_IPG = 8 + 12   # on the wire only
 MAX_INTERFERING_FRAME = 1522   # a full-size tagged best-effort frame
-LINK_PERIOD_FRAMES = (6, 1600)  # FPGAmixerLink2: 192..51200 B per period at 8 ch x 4 B
+POOL_RING_FRAMES = 1024         # the port pool's ring (fpgamixer-pool ring_log2 10), D3
+POOL_LEAD = 2                   # frames the PL fetches ahead (poolstat CONFIG)
 LINK_PERIODS = (2, 6)
 BRIDGE_ENV = "/run/fpgamixer/avb-bridge.env"
 STREAM_TABLE = "/run/fpgamixer/avb-streams"     # its format: fpgamixer-avb-engine's table.h
@@ -215,15 +216,17 @@ def check_config(cfg):
     if cfg["idleslope_kbps"] >= cfg["link_mbps"] * 1000:
         raise SystemExit("avb_net: idleslope must be below the link rate")
     # [bridge]: the AAF plugin needs a period that is a multiple of
-    # frames_per_pdu; the link card (Phase 8 sec. 17) takes 192..51200 bytes
-    # per period (8 ch x 4 B: 6..1600 frames) and 2..6 periods.
+    # frames_per_pdu; the engine's queue towards the core must fit the port
+    # pool's ring with the PL's lead (D3: link_pool.c refuses it otherwise).
     p = cfg["period_frames"]
-    if p % cfg["frames_per_pdu"] or not LINK_PERIOD_FRAMES[0] <= p <= LINK_PERIOD_FRAMES[1]:
+    if p <= 0 or p % cfg["frames_per_pdu"]:
         raise SystemExit(f"avb_net: period_frames {p}: a multiple of frames_per_pdu "
-                         f"({cfg['frames_per_pdu']}) within {LINK_PERIOD_FRAMES[0]}.."
-                         f"{LINK_PERIOD_FRAMES[1]}")
+                         f"({cfg['frames_per_pdu']})")
+    if cfg["queue_periods"] * p + POOL_LEAD >= POOL_RING_FRAMES:
+        raise SystemExit(f"avb_net: {cfg['queue_periods']} x {p} frames queued: more than the "
+                         f"port pool's ring of {POOL_RING_FRAMES} (with {POOL_LEAD} ahead)")
     if not LINK_PERIODS[0] <= cfg["periods"] <= LINK_PERIODS[1]:
-        raise SystemExit(f"avb_net: periods {cfg['periods']}: the link card takes "
+        raise SystemExit(f"avb_net: periods {cfg['periods']}: the engine takes "
                          f"{LINK_PERIODS[0]}..{LINK_PERIODS[1]}")
     if not 2 <= cfg["queue_periods"] < cfg["periods"]:
         # the engine: one plays while the next is made

@@ -20,8 +20,14 @@
  * sent: avb_entityd adds it once the network clock is right, because
  * timestamps from a wrong clock upset the Mac as well.
  *
- *   fpgamixer-avb-engine [-t TABLE] [-l LINK] [-c CLOCK]
- *     defaults: /run/fpgamixer/avb-streams, hw:FPGAmixerLink2, /dev/ptp0
+ *   fpgamixer-avb-engine -l LINK_IN [-L LINK_OUT] [-t TABLE] [-c CLOCK]
+ *     LINK_IN, LINK_OUT  the link into / out of the core. D3: the port pool,
+ *                        pool:N (its first port; link_pool.c), as
+ *                        fpgamixer-devd writes them to
+ *                        /run/fpgamixer/ports/network.env; LINK_OUT defaults
+ *                        to LINK_IN. Built with link_alsa.c instead, an ALSA
+ *                        card (before D3: hw:FPGAmixerLink2)
+ *     defaults: /run/fpgamixer/avb-streams, /dev/ptp0
  *     CLOCK "monotonic": the machine's own, for tests
  *
  * It ends, and systemd starts it again, when the link or the network can't be
@@ -409,7 +415,7 @@ static double seconds_now(void)
 
 int main(int argc, char **argv)
 {
-	const char *path = "/run/fpgamixer/avb-streams", *dev = "hw:FPGAmixerLink2";
+	const char *path = "/run/fpgamixer/avb-streams", *dev = NULL, *dev_out = NULL;
 	const char *clk = "/dev/ptp0";
 	struct sigaction sa = { .sa_handler = on_signal };
 	static struct table t;
@@ -419,15 +425,23 @@ int main(int argc, char **argv)
 	double logged;
 	int c, e, rc = 0;
 
-	while ((c = getopt(argc, argv, "t:l:c:")) != -1)
+	while ((c = getopt(argc, argv, "t:l:L:c:")) != -1)
 		switch (c) {
 		case 't': path = optarg; break;
 		case 'l': dev = optarg; break;
+		case 'L': dev_out = optarg; break;
 		case 'c': clk = optarg; break;
 		default:
-			fprintf(stderr, "usage: %s [-t table] [-l link] [-c clock]\n", argv[0]);
-			return 2;
+			dev = NULL;
+			optind = argc + 1;
+			break;
 		}
+	if (!dev || optind != argc) {
+		fprintf(stderr, "usage: %s -l link_in [-L link_out] [-t table] [-c clock]\n", argv[0]);
+		return 2;
+	}
+	if (!dev_out)
+		dev_out = dev;
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 
@@ -449,12 +463,12 @@ int main(int argc, char **argv)
 	if (!in || !out)
 		return 1;
 	mlockall(MCL_CURRENT | MCL_FUTURE);
-	say("fpgamixer-avb-engine: %s <-> %s, blocks of %u frames, %u queued to the core, "
-	    "margin %u us", t.vlan_if, dev, t.period, t.queue, t.margin_us);
+	say("fpgamixer-avb-engine: %s <-> %s / %s, blocks of %u frames, %u queued to the core, "
+	    "margin %u us", t.vlan_if, dev, dev_out, t.period, t.queue, t.margin_us);
 	if (apply(&t))
 		return 1;
 	to_core = link_open(dev, 1, LINK_CH, t.period, t.periods, t.queue);
-	from_core = to_core ? link_open(dev, 0, LINK_CH, t.period, t.periods, t.queue) : NULL;
+	from_core = to_core ? link_open(dev_out, 0, LINK_CH, t.period, t.periods, t.queue) : NULL;
 	if (!from_core)
 		return 1;
 	if (start_thread(&a, receive_thread, out))

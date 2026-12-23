@@ -2,9 +2,10 @@ SUMMARY = "FPGAmixer AVB front door, Linux half: class A shaping, AAF devices, t
 DESCRIPTION = "Phase 9 P9.6: at boot, from /etc/fpgamixer/avb.conf, sets the \
 kernel TAI offset the AAF plugin needs, creates the stream VLAN interface, \
 shapes end0 (mqprio + software CBS; ETF dropped in Phase 10) and writes the ALSA AAF devices \
-avb_tx / avb_rx. P9.7: fpgamixer-avb-bridge moves 8 channels each way between \
+avb_tx / avb_rx. P9.7: fpgamixer-avb-bridge moved 8 channels each way between \
 those devices and link #2 (FPGAmixerLink2), at a fixed queue (both sides run \
-on the PHC's time). Nothing here knows about the mixer core. See \
+on the PHC's time); fpgamixer-avb-engine replaced it (E3), and since D3 the \
+link is the port pool (the bridge is still built, for reference: -l pool:N). Nothing here knows about the mixer core. See \
 docs/phase9_status_2026-09-26.md."
 LICENSE = "CLOSED"
 
@@ -27,6 +28,8 @@ SRC_URI = " \
     file://fpgamixer-avb-entity.service \
     file://fpgamixer-avb-bridge.c \
     file://bridge_core.c \
+    file://pcmpool.c \
+    file://pcmpool.h \
     file://bridge_core.h \
     file://bridge_convert.h \
     file://bridge_watch.h \
@@ -48,7 +51,7 @@ SYSTEMD_AUTO_ENABLE:${PN} = "enable"
 
 do_compile() {
     ${CC} ${CFLAGS} ${LDFLAGS} -Wall -Wextra -O2 -I${S} -o fpgamixer-avb-bridge \
-        ${S}/fpgamixer-avb-bridge.c ${S}/bridge_core.c -lasound -lpthread
+        ${S}/fpgamixer-avb-bridge.c ${S}/bridge_core.c ${S}/pcmpool.c -lasound -lpthread
 }
 
 # libasound-module-pcm-aaf: the AAF plugin (alsa-plugins with PACKAGECONFIG aaf,

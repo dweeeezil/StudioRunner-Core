@@ -1,6 +1,7 @@
-SUMMARY = "FPGAmixer USB bridge: UAC2 gadget <-> PS/PL audio link, clock-steered"
+SUMMARY = "FPGAmixer USB bridge: UAC2 gadget <-> the port pool, clock-steered"
 DESCRIPTION = "Moves 8 channels each way between the UAC2 gadget card and the \
-FPGAmixerLink card, and bridges the Mac's USB clock to the PL's mclk without \
+port pool (D3; the FPGAmixerLink card before), at the ports fpgamixer-devd \
+gives the computer, and bridges the Mac's USB clock to the PL's mclk without \
 resampling by steering the gadget's pitch controls (a PI servo on each \
 direction's playback queue). The USB front door's Linux half, next to \
 fpgamixer-usb-gadget. See docs/phase8_status_*.md in the repo."
@@ -13,6 +14,8 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:${THISDIR}/../fpgamixer-bridge-core
 SRC_URI = " \
     file://fpgamixer-usb-bridge.c \
     file://bridge_core.c \
+    file://pcmpool.c \
+    file://pcmpool.h \
     file://bridge_core.h \
     file://bridge_convert.h \
     file://bridge_watch.h \
@@ -29,7 +32,7 @@ SYSTEMD_AUTO_ENABLE:${PN} = "enable"
 
 do_compile() {
     ${CC} ${CFLAGS} ${LDFLAGS} -Wall -Wextra -O2 -I${S} -o fpgamixer-usb-bridge \
-        ${S}/fpgamixer-usb-bridge.c ${S}/bridge_core.c -lasound -lpthread
+        ${S}/fpgamixer-usb-bridge.c ${S}/bridge_core.c ${S}/pcmpool.c -lasound -lpthread
 }
 
 do_install() {

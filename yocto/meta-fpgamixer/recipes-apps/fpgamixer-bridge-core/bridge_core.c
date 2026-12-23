@@ -7,11 +7,19 @@
  * hardening added the clock-step restart and the stall watchdog, both
  * opt-in per direction, and the idle drops counted apart from the coarse
  * fixes (bridge_watch.h).
+ *
+ * D3: a side named "pool:N" is a block of the port pool (pcmpool.h) instead
+ * of an ALSA PCM. The direction loop doesn't change: the `side` layer below
+ * gives a pool block the PCM's few verbs (poll, avail, read, write, delay,
+ * start). The pool's queue is how far the bridge writes ahead of the PL's
+ * RX_NEXT, its xrun a write that came too late, its silence frames skipped
+ * (the PL zeroed them), and it always runs.
  */
 #define _GNU_SOURCE
 #include "bridge_core.h"
 #include "bridge_convert.h"
 #include "bridge_watch.h"
+#include "pcmpool.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -191,24 +199,184 @@ static int open_pcm(snd_pcm_t **h, const char *dev, snd_pcm_stream_t dir,
 	return 0;
 }
 
-/* The frames written (0 if none could be). */
-static long write_silence(snd_pcm_t *play, const struct bridge_dir *d,
+/* ----- a side: an ALSA PCM or a block of the port pool (D3) ----- */
+
+struct side {
+	const char *dev;
+	int playback;
+	snd_pcm_t *pcm;                    /* ALSA, or */
+	struct pool *pool;                 /* the pool: */
+	struct pool_block blk;
+};
+
+static int is_pool(const char *dev)
+{
+	return !strncmp(dev, "pool:", 5);
+}
+
+/* "pool:N": ports N .. N + channels - 1 of the pool, numbered from 1 as the
+ * patch and devd number them (slot N - 1). The pool's samples are S24 in
+ * int32 at 48 kHz on the PL's clock: fmt S24_LE, rate 48000. */
+static int open_pool(struct side *s, snd_pcm_format_t fmt, unsigned int channels,
+		     unsigned int rate, snd_pcm_uframes_t period, snd_pcm_uframes_t *buffer)
+{
+	const char *what = s->playback ? "playback" : "capture";
+	char *end;
+	long n = strtol(s->dev + 5, &end, 10);
+	int err;
+
+	if (end == s->dev + 5 || *end || n < 1) {
+		bridge_log("%s %s: the pool's first port, from 1", what, s->dev);
+		return -EINVAL;
+	}
+	if (fmt != SND_PCM_FORMAT_S24_LE || rate != POOL_RATE) {
+		bridge_log("%s %s: the pool is S24_LE at %u Hz", what, s->dev, POOL_RATE);
+		return -EINVAL;
+	}
+	s->pool = pool_open(NULL);
+	if (!s->pool)
+		return -ENODEV;
+	err = pool_block_init(&s->blk, s->pool, s->playback, (unsigned int)n - 1, channels);
+	if (err < 0) {
+		bridge_log("%s %s: %u ports from %ld: outside the pool's %u", what, s->dev,
+			   channels, n, pool_ports(s->pool));
+		pool_close(s->pool);
+		s->pool = NULL;
+		return err;
+	}
+	/* what may be queued: never more than the ring, less the PL's lead */
+	if (*buffer > pool_ring(s->pool) - POOL_LEAD - 1)
+		*buffer = pool_ring(s->pool) - POOL_LEAD - 1;
+	bridge_log("%s %s: pool ports %ld-%ld of %u, ring %u frames, period %lu", what, s->dev,
+		   n, n + channels - 1, pool_ports(s->pool), pool_ring(s->pool), period);
+	return 0;
+}
+
+static int side_open(struct side *s, const char *dev, int playback, snd_pcm_format_t fmt,
+		     unsigned int channels, unsigned int rate, snd_pcm_uframes_t *period,
+		     snd_pcm_uframes_t *buffer)
+{
+	*s = (struct side){ .dev = dev, .playback = playback };
+	if (is_pool(dev))
+		return open_pool(s, fmt, channels, rate, *period, buffer);
+	return open_pcm(&s->pcm, dev, playback ? SND_PCM_STREAM_PLAYBACK : SND_PCM_STREAM_CAPTURE,
+			fmt, channels, rate, period, buffer);
+}
+
+static void side_close(struct side *s)
+{
+	if (s->pcm)
+		snd_pcm_close(s->pcm);
+	if (s->pool)
+		pool_close(s->pool);
+	s->pcm = NULL;
+	s->pool = NULL;
+}
+
+/* The descriptors to poll: a pool's playback needs none (it is never woken
+ * for); its capture is woken by the PL's interrupt. A PCM's playback only
+ * while it runs (see bridge_run). */
+static int side_poll_count(struct side *s)
+{
+	if (s->pool)
+		return s->playback ? 0 : 1;
+	if (s->playback && snd_pcm_state(s->pcm) != SND_PCM_STATE_RUNNING)
+		return 0;
+	return snd_pcm_poll_descriptors_count(s->pcm);
+}
+
+static int side_poll_fill(struct side *s, struct pollfd *pfd, int n)
+{
+	if (s->pool) {
+		pfd[0] = (struct pollfd){ .fd = pool_fd(s->pool), .events = POLLIN };
+		return 1;
+	}
+	return snd_pcm_poll_descriptors(s->pcm, pfd, n);
+}
+
+static int side_revents(struct side *s, struct pollfd *pfd, int n, unsigned short *rev)
+{
+	if (s->pool) {
+		*rev = pfd[0].revents;
+		if (pfd[0].revents & POLLIN)
+			pool_wait(s->pool, 0, NULL);     /* take the wake-up */
+		return 0;
+	}
+	return snd_pcm_poll_descriptors_revents(s->pcm, pfd, n, rev);
+}
+
+/* Started (or waiting to be): what the stall watchdog watches. */
+static int side_active(struct side *s)
+{
+	snd_pcm_state_t st;
+
+	if (s->pool)
+		return 1;
+	st = snd_pcm_state(s->pcm);
+	return st == SND_PCM_STATE_RUNNING || st == SND_PCM_STATE_PREPARED;
+}
+
+/* The playback queue in frames; 0 if it can be read */
+static int side_delay(struct side *s, snd_pcm_sframes_t *delay)
+{
+	if (s->pool) {
+		*delay = pool_queued(&s->blk);
+		return 0;
+	}
+	return snd_pcm_delay(s->pcm, delay);
+}
+
+static snd_pcm_sframes_t side_avail(struct side *s)
+{
+	return s->pool ? pool_avail(&s->blk) : snd_pcm_avail_update(s->pcm);
+}
+
+static snd_pcm_sframes_t side_read(struct side *s, void *buf, snd_pcm_uframes_t n)
+{
+	if (s->pool) {
+		long k = pool_read(&s->blk, buf, (long)n);
+		return k == 0 ? -EAGAIN : k;
+	}
+	return snd_pcm_readi(s->pcm, buf, n);
+}
+
+static snd_pcm_sframes_t side_write(struct side *s, const void *buf, snd_pcm_uframes_t n)
+{
+	return s->pool ? pool_write(&s->blk, buf, (long)n) : snd_pcm_writei(s->pcm, buf, n);
+}
+
+/* The frames written (0 if none could be). A pool's silence is frames
+ * skipped: the PL zeroed them after their last fetch. */
+static long write_silence(struct side *play, const struct bridge_dir *d,
 			  snd_pcm_uframes_t frames)
 {
-	size_t bytes = frames * play_ch(d) *
-		       snd_pcm_format_physical_width(d->play_fmt) / 8;
-	void *z = calloc(1, bytes);
-	snd_pcm_sframes_t w = z ? snd_pcm_writei(play, z, frames) : 0;
+	size_t bytes;
+	void *z;
+	snd_pcm_sframes_t w;
+
+	if (play->pool) {
+		pool_skip(&play->blk, (long)frames);
+		return (long)frames;
+	}
+	bytes = frames * play_ch(d) * snd_pcm_format_physical_width(d->play_fmt) / 8;
+	z = calloc(1, bytes);
+	w = z ? snd_pcm_writei(play->pcm, z, frames) : 0;
 	free(z);
 	return w > 0 ? w : 0;
 }
 
 /* Both return the frames queued by the (re)start: the stall watchdog counts
  * consumption from there. */
-static long prefill(snd_pcm_t *play, const struct bridge_dir *d)
+static long prefill(struct side *play, const struct bridge_dir *d)
 {
-	long w = write_silence(play, d, d->target);
-	snd_pcm_start(play);
+	long w;
+
+	if (play->pool) {
+		pool_restart(&play->blk, (long)d->target);
+		return pool_queued(&play->blk);
+	}
+	w = write_silence(play, d, d->target);
+	snd_pcm_start(play->pcm);
 	return w;
 }
 
@@ -218,26 +386,45 @@ struct play_watch {
 	struct bridge_drop drop;
 };
 
-static long restart_play(snd_pcm_t *play, const struct bridge_dir *d, int err,
+static long restart_play(struct side *play, const struct bridge_dir *d, int err,
 			 struct play_watch *pwt)
 {
 	long w;
 
-	snd_pcm_recover(play, err, 1);
-	snd_pcm_drop(play);
-	snd_pcm_prepare(play);
+	if (play->pcm) {
+		snd_pcm_recover(play->pcm, err, 1);
+		snd_pcm_drop(play->pcm);
+		snd_pcm_prepare(play->pcm);
+	}
 	w = prefill(play, d);
 	bridge_stall_reset(&pwt->stall, 0, bridge_now());
 	bridge_drop_reset(&pwt->drop);
 	return w;
 }
 
-static void restart_cap(snd_pcm_t *cap, int err)
+static void restart_cap(struct side *cap, int err)
 {
-	snd_pcm_recover(cap, err, 1);
-	snd_pcm_drop(cap);
-	snd_pcm_prepare(cap);
-	snd_pcm_start(cap);
+	if (cap->pool) {
+		pool_restart(&cap->blk, 0);
+		return;
+	}
+	snd_pcm_recover(cap->pcm, err, 1);
+	snd_pcm_drop(cap->pcm);
+	snd_pcm_prepare(cap->pcm);
+	snd_pcm_start(cap->pcm);
+}
+
+static void start_cap(struct side *cap)
+{
+	if (cap->pool)
+		pool_restart(&cap->blk, 0);
+	else
+		snd_pcm_start(cap->pcm);
+}
+
+static const char *strerr(int err)
+{
+	return snd_strerror(err);
 }
 
 /* ----- one direction ----- */
@@ -251,7 +438,7 @@ void *bridge_run(void *arg)
 	const unsigned int wide_ch = cch < pch ? cch : pch;
 	const unsigned int mch = d->carry && d->carry < wide_ch ? d->carry : wide_ch;   /* carried (and resampled) */
 	const unsigned int crate = cap_rate(d), prate = play_rate(d);
-	snd_pcm_t *cap = NULL, *play = NULL;
+	struct side cap = { 0 }, play = { 0 };
 	snd_pcm_uframes_t cp = d->period, cb = d->period * d->periods;
 	snd_pcm_uframes_t pp = d->period, pb = d->period * d->periods;
 	double err_avg = 0, t_last, t_log, t_hold = 0;
@@ -274,8 +461,8 @@ void *bridge_run(void *arg)
 		bridge_log("%s: rates %u and %u need a rate stage", d->name, crate, prate);
 		goto fail;
 	}
-	if (open_pcm(&cap, d->cap_dev, SND_PCM_STREAM_CAPTURE, d->cap_fmt, cch, crate, &cp, &cb) < 0 ||
-	    open_pcm(&play, d->play_dev, SND_PCM_STREAM_PLAYBACK, d->play_fmt, pch, prate, &pp, &pb) < 0)
+	if (side_open(&cap, d->cap_dev, 0, d->cap_fmt, cch, crate, &cp, &cb) < 0 ||
+	    side_open(&play, d->play_dev, 1, d->play_fmt, pch, prate, &pp, &pb) < 0)
 		goto fail;
 	if (cp != pp)
 		bridge_log("%s: capture period %lu != playback period %lu", d->name, cp, pp);
@@ -311,8 +498,8 @@ void *bridge_run(void *arg)
 		}
 	}
 
-	pw = prefill(play, d);
-	snd_pcm_start(cap);
+	pw = prefill(&play, d);
+	start_cap(&cap);
 	t_last = t_log = bridge_now();
 	bridge_stall_reset(stall, 0, t_last);
 
@@ -333,20 +520,19 @@ void *bridge_run(void *arg)
 		 * (e.g. while the source is idle) sits in XRUN, and its
 		 * descriptor would then report an error on every poll: a busy
 		 * loop. Stopped, it is restarted by the next write instead, as
-		 * the Phase 8 bridge did.
+		 * the Phase 8 bridge did. (A pool's playback is never polled.)
 		 */
-		int cc = snd_pcm_poll_descriptors_count(cap);
-		int pc = snd_pcm_state(play) == SND_PCM_STATE_RUNNING ?
-			 snd_pcm_poll_descriptors_count(play) : 0;
+		int cc = side_poll_count(&cap);
+		int pc = side_poll_count(&play);
 		if (cc <= 0 || pc < 0 || cc + pc + 1 > MAX_PFD) {
 			bridge_log("%s: poll descriptor counts %d + %d", d->name, cc, pc);
 			goto fail;
 		}
-		nc = snd_pcm_poll_descriptors(cap, pfd, cc);
-		np = pc > 0 ? snd_pcm_poll_descriptors(play, pfd + nc, pc) : 0;
+		nc = side_poll_fill(&cap, pfd, cc);
+		np = pc > 0 ? side_poll_fill(&play, pfd + nc, pc) : 0;
 		if (nc < 0 || np < 0) {
 			bridge_log("%s: poll descriptors: %s", d->name,
-				   snd_strerror(nc < 0 ? nc : np));
+				   strerr(nc < 0 ? nc : np));
 			goto fail;
 		}
 		ns = 0;
@@ -380,9 +566,9 @@ void *bridge_run(void *arg)
 					   "capture and the playback" :
 					   d->realtime & BRIDGE_RT_PLAY ? "playback" : "capture");
 				if (d->realtime & BRIDGE_RT_PLAY)
-					pw = restart_play(play, d, 0, &pwt);
+					pw = restart_play(&play, d, 0, &pwt);
 				if (d->realtime & BRIDGE_RT_CAP)
-					restart_cap(cap, 0);
+					restart_cap(&cap, 0);
 				t_hold = bridge_now() + d->hold_s;
 				err_avg = 0;
 				continue;
@@ -394,10 +580,9 @@ void *bridge_run(void *arg)
 		 * stall_s): checked on every pass, idle ones included.
 		 */
 		if (stall->stall_s > 0) {
-			snd_pcm_state_t ps = snd_pcm_state(play);
-			int active = ps == SND_PCM_STATE_RUNNING || ps == SND_PCM_STATE_PREPARED;
+			int active = side_active(&play);
 			long consumed = 0;
-			if (active && snd_pcm_delay(play, &delay) == 0)
+			if (active && side_delay(&play, &delay) == 0)
 				consumed = pw - (long)delay;
 			else
 				active = 0;
@@ -405,7 +590,7 @@ void *bridge_run(void *arg)
 				stalls++;
 				bridge_log("%s: playback %s started but consumed nothing for %.1f s; "
 					   "restarting it", d->name, d->play_dev, d->stall_s);
-				pw = restart_play(play, d, 0, &pwt);
+				pw = restart_play(&play, d, 0, &pwt);
 				t_hold = bridge_now() + d->hold_s;
 				err_avg = 0;
 				continue;
@@ -426,30 +611,30 @@ void *bridge_run(void *arg)
 		/* Let both PCMs handle their events: for the AAF plugin this is
 		 * where a timer tick transmits a period (playback) or presents
 		 * one (capture), and where received PDUs are taken in. */
-		err = np > 0 ? snd_pcm_poll_descriptors_revents(play, pfd + nc, np, &prev) : 0;
+		err = np > 0 ? side_revents(&play, pfd + nc, np, &prev) : 0;
 		if (err < 0) {
 			xruns_play++;
 			if (bridge_verbose)
-				bridge_log("%s: playback %s", d->name, snd_strerror(err));
-			pw = restart_play(play, d, err, &pwt);
+				bridge_log("%s: playback %s", d->name, strerr(err));
+			pw = restart_play(&play, d, err, &pwt);
 			t_hold = bridge_now() + d->hold_s;
 			err_avg = 0;
 			continue;
 		}
-		err = snd_pcm_poll_descriptors_revents(cap, pfd, nc, &crev);
+		err = side_revents(&cap, pfd, nc, &crev);
 		if (err < 0) {
 			av = err;
 			goto cap_xrun;
 		}
 
-		av = snd_pcm_avail_update(cap);
+		av = side_avail(&cap);
 		if (av < 0)
 			goto cap_xrun;
 
 		while (av >= (snd_pcm_sframes_t)cp && !bridge_stop) {
 			snd_pcm_sframes_t n, w;
 
-			n = snd_pcm_readi(cap, inbuf, cp);
+			n = side_read(&cap, inbuf, cp);
 			if (n == -EAGAIN)
 				break;
 			if (n < 0) {
@@ -468,7 +653,7 @@ void *bridge_run(void *arg)
 			 * A drop while the playback consumes nothing is counted as
 			 * idle, apart from the coarse fixes (H-F1, bridge_watch.h).
 			 */
-			if (snd_pcm_delay(play, &delay) == 0 &&
+			if (side_delay(&play, &delay) == 0 &&
 			    delay > (snd_pcm_sframes_t)(d->target + d->coarse)) {
 				if (bridge_drop_idle(&pwt.drop, pw - (long)delay))
 					idle++;
@@ -495,9 +680,9 @@ void *bridge_run(void *arg)
 			pack(wide, outbuf, d->play_fmt, m * pch);
 			if (m == 0)
 				continue;              /* the converter is still filling */
-			w = snd_pcm_writei(play, outbuf, m);
+			w = side_write(&play, outbuf, m);
 			if (w == -EAGAIN) {              /* no room: treat as too full */
-				if (snd_pcm_delay(play, &delay) == 0 &&
+				if (side_delay(&play, &delay) == 0 &&
 				    bridge_drop_idle(&pwt.drop, pw - (long)delay))
 					idle++;
 				else
@@ -509,8 +694,8 @@ void *bridge_run(void *arg)
 			if (w < 0) {
 				xruns_play++;
 				if (bridge_verbose)
-					bridge_log("%s: playback %s", d->name, snd_strerror(w));
-				pw = restart_play(play, d, w, &pwt);
+					bridge_log("%s: playback %s", d->name, strerr(w));
+				pw = restart_play(&play, d, w, &pwt);
 				t_hold = bridge_now() + d->hold_s;
 				err_avg = 0;
 				continue;
@@ -518,15 +703,15 @@ void *bridge_run(void *arg)
 			frames_moved += w;
 			pw += w;
 
-			if (snd_pcm_delay(play, &delay) == 0 &&
+			if (side_delay(&play, &delay) == 0 &&
 			    delay < (snd_pcm_sframes_t)d->target - (snd_pcm_sframes_t)d->coarse) {
-				pw += write_silence(play, d, d->target - delay);
+				pw += write_silence(&play, d, d->target - delay);
 				coarse++;
 				t_hold = bridge_now() + d->hold_s;
 				err_avg = 0;
 			}
 
-			if (snd_pcm_delay(play, &delay) == 0)
+			if (side_delay(&play, &delay) == 0)
 				err_avg += 0.2 * ((double)(delay - (snd_pcm_sframes_t)d->target) - err_avg);
 		}
 
@@ -571,8 +756,8 @@ tick:;
 cap_xrun:
 		xruns_cap++;
 		if (bridge_verbose)
-			bridge_log("%s: capture %s", d->name, snd_strerror((int)av));
-		restart_cap(cap, (int)av);
+			bridge_log("%s: capture %s", d->name, strerr((int)av));
+		restart_cap(&cap, (int)av);
 		t_hold = bridge_now() + d->hold_s;
 		err_avg = 0;
 	}
@@ -586,8 +771,8 @@ out:
 		sv->stop(sv->ctx);
 	if (rate_on && rs->stop)
 		rs->stop(rs->ctx);
-	if (cap) snd_pcm_close(cap);
-	if (play) snd_pcm_close(play);
+	side_close(&cap);
+	side_close(&play);
 	if (step_fd >= 0) close(step_fd);
 	free(inbuf);
 	free(outbuf);

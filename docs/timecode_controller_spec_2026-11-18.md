@@ -188,18 +188,20 @@ Apply the offset in states 1 and 2, so the display doesn't jump when timecode st
 python3 osc_mixer_server.py --tcp-port 8000 --udp-port 8001 --timecode-source synthetic
 ```
 
-Each source then behaves differently, so every display state can be reached from the picker:
+Each source then behaves differently, so every display state can be reached from the picker. Since D3 (2026-12-22) the sources are the simulator's devices' channels: the server's default simulated devices put the computer on ports 1–8, the Mac on 9–16 and "Sim USB Interface" on 17–20. The behaviour goes with the port, so the picker labels are:
 
-| Source | Behaviour |
-|---|---|
-| Off | state 0 |
-| Analog 1 | 30 fps, from 01:00:00:00 |
-| Analog 2 | 29.97 drop-frame, from 00:59:50;00, so it crosses a dropped minute |
-| Analog 3 | 25 fps |
-| Analog 4 | 23.976 fps |
-| USB 1 | state 1, never any timecode |
-| USB 2 | runs for 5 s, stops for 3 s, repeats |
-| Every other port | 24 fps |
+| Source (picker label) | Port | Behaviour |
+|---|---|---|
+| Off | 0 | state 0 |
+| Sim USB Interface · Input 1 | 17 | 30 fps, from 01:00:00:00 |
+| Sim USB Interface · Input 2 | 18 | 29.97 drop-frame, from 00:59:50;00, so it crosses a dropped minute |
+| Sim USB Interface · Input 3 | 19 | 25 fps |
+| Sim USB Interface · Input 4 | 20 | 23.976 fps |
+| Computer (USB) · 1 | 1 | state 1, never any timecode |
+| Computer (USB) · 2 | 2 | runs for 5 s, stops for 3 s, repeats |
+| Every other port | | 24 fps |
+
+(Before D3 the same behaviours were on the ports then called Analog 1–4 and USB 1–2.)
 
 ## 9. Checklist
 

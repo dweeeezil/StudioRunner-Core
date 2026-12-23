@@ -1,14 +1,19 @@
 [Unit]
-Description=FPGAmixer USB bridge (UAC2 gadget <-> PS/PL audio link, clock-steered)
-# Design: docs/phase8_status_2026-09-25.md in the FPGAmixer repo
-# The gadget card must exist first; the link card comes from the DT at boot.
+Description=FPGAmixer USB bridge (UAC2 gadget <-> the port pool, clock-steered)
+# Design: docs/phase8_status_2026-09-25.md in the FPGAmixer repo; the pool: D3
+# (docs/discovery_proposal_2026-12-15.md sec. 15.5).
+# The gadget card must exist first. Its ports in the pool are fpgamixer-devd's:
+# it writes them to /run/fpgamixer/ports/computer.env when it starts.
 Requires=fpgamixer-usb-gadget.service
-After=fpgamixer-usb-gadget.service sound.target
+After=fpgamixer-usb-gadget.service fpgamixer-devd.service sound.target
+# Retry for ever (no pool, or no ports file yet), never give up as failed.
+StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/bin/fpgamixer-usb-bridge
-# Exits non-zero when a card can't be opened (e.g. a pre-Phase 8 bitstream
-# without the link); retry slowly rather than spin.
+EnvironmentFile=/run/fpgamixer/ports/computer.env
+ExecStart=/usr/bin/fpgamixer-usb-bridge $POOL_ARGS
+# Exits non-zero when a side can't be opened (no pool: a bitstream before D3;
+# no ports file yet: devd hasn't started); retry slowly rather than spin.
 Restart=always
 RestartSec=5
 # The bridge holds both cards while running: stop it (systemctl stop

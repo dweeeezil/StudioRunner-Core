@@ -12,7 +12,8 @@ audio device (devd_scan; nothing here knows a vendor or a model, U10).
              connected while a computer has configured the board's USB
              device port) and every AVB entity the board's controller found
              (D2: avb_entityd's /run/fpgamixer/avb-devices.json, sec. 14.4)
-    ports    devd_pool: today's three segments; stream 0 of each USB device
+    ports    devd_pool: D3's pool of 192 ports (TODAY's three segments for
+             the tests that use them); stream 0 of each USB device
              (a bridge per further stream comes with D5). The network
              segment belongs to the board's own AVB streams (the pool user
              "network", not listed): the sink's ports in, the source's out.
@@ -30,7 +31,12 @@ audio device (devd_scan; nothing here knows a vendor or a model, U10).
     bridges  fpgamixer-usbhost-bridge@<hub port>.service per USB device with
              ports, its arguments in /run/fpgamixer/usbhost/<hub port>.env;
              started, restarted when its card number or ports change,
-             stopped when it goes
+             stopped when it goes. The computer's and the network's (the
+             USB bridge, the AVB engine) are always running: their ports are
+             in /run/fpgamixer/ports/computer.env and network.env (POOL_ARGS,
+             read by their units), written when they change; a unit is
+             restarted only if its file changed under it, so a restart of
+             devd never pauses the board's talker
     reports  /run/fpgamixer/devices.json (replaced whole on each change):
              what is there now. The server keeps the history (endpoint
              numbers, devices seen before, names given by the user)
@@ -66,6 +72,8 @@ import devd_scan                                 # noqa: E402
 RUN_DIR = "/run/fpgamixer"
 STATE_FILE = "/var/lib/fpgamixer/devd.json"
 BRIDGE_UNIT = "fpgamixer-usbhost-bridge@{}.service"
+PORTS_DIR = "ports"              # under RUN_DIR: the always-running bridges' ports
+PORT_UNITS = {"computer": "fpgamixer-usb-bridge.service", "network": "fpgamixer-avb-engine.service"}
 RESCAN_S = 5.0
 SETTLE_S = 0.5                   # after an event, wait for the rest of the device's files
 NETLINK_KOBJECT_UEVENT = 15
@@ -142,18 +150,33 @@ def stream_token(token):
     return None
 
 
-def bridge_args(card, alloc, seg):
-    """The bridge's arguments for a card's stream 0 on its ports, or None if
-    it has none it can run. The link's channels are the segment's ports in
-    order, so a block must start at the segment's first port (it always does
-    today: one device per link)."""
-    s = card.streams[0] if card.streams else None
-    if s is None or alloc.total == 0 or seg is None or not seg.link:
+def link_args(alloc, seg):
+    """The link options of a bridge on these blocks, or None. The pool (D3,
+    a segment with no link card): -l pool:<first port in> -L pool:<first
+    port out>, a direction without ports taking the other's (it isn't
+    opened). A link card (TODAY's): -l <card>; its channels are the
+    segment's ports in order, so a block must start at the segment's first
+    port (it always does: one device per link)."""
+    if alloc.total == 0 or seg is None:
         return None
+    if not seg.link:
+        i = alloc.inp.start if alloc.inp.n else alloc.out.start
+        o = alloc.out.start if alloc.out.n else alloc.inp.start
+        return ["-l", f"pool:{i}", "-L", f"pool:{o}"]
     for b in (alloc.inp, alloc.out):
         if b.n and b.start != seg.first:
             return None
-    args = ["-c", str(card.number), "-l", seg.link]
+    return ["-l", seg.link]
+
+
+def bridge_args(card, alloc, seg):
+    """The bridge's arguments for a card's stream 0 on its ports, or None if
+    it has none it can run (link_args)."""
+    s = card.streams[0] if card.streams else None
+    link = link_args(alloc, seg)
+    if s is None or link is None:
+        return None
+    args = ["-c", str(card.number)] + link
     for flag, d, b in (("-i -f -r -I", s.inputs, alloc.inp), ("-o -F -R -O", s.outputs, alloc.out)):
         if d is not None and b.n:
             n, f, r, carried = flag.split()
@@ -165,7 +188,7 @@ class Devd:
     """The state and the decisions, without the sockets (main() wires them):
     reconcile() after any event; command() for the server's datagrams."""
 
-    def __init__(self, fs=None, segments=devd_pool.TODAY, state=None, run_dir=RUN_DIR,
+    def __init__(self, fs=None, segments=devd_pool.D3, state=None, run_dir=RUN_DIR,
                  strings_for=devd_scan.usb_strings, unit=systemctl, save=None,
                  avb_read=None, avb_send=None, clock=time.monotonic):
         state = state or {}
@@ -192,6 +215,7 @@ class Devd:
         self.report = None
         self.pool.arrive(*COMPUTER[:2], *COMPUTER[3:])
         self.pool.arrive(*BOARD_AVB)
+        self.ports_files = {}    # pool user -> what its ports file holds
 
     # ----- channel names: read once per device -----
 
@@ -229,6 +253,7 @@ class Devd:
         for ident in self.pool.grow(lambda i: i in self.in_use):
             log(f"{ident} grew: {self._ports(self.pool.present[ident])}")
         self._bridges()
+        self._ports_files()
         self.avb = self.avb_read()
         self._avb_connects()
         return self._write()
@@ -332,6 +357,38 @@ class Devd:
             self.unit("restart", BRIDGE_UNIT.format(inst))
             self.bridges[inst] = args
             log(f"bridge {inst}: {' '.join(args)}")
+
+    def _ports_files(self):
+        """The computer's and the network's ports, for their units. Each is
+        written when it differs from what is there; a unit is restarted only
+        when a file it may have read already changed (not when it is
+        written the first time: the unit retries until it is there)."""
+        if self.run_dir is None:
+            return
+        for user, unit in PORT_UNITS.items():
+            a = self.pool.present[user]
+            link = link_args(a, self.pool.segment(a.segment) if a.segment else None)
+            if link is None:                     # never: they arrive first, on an empty pool
+                continue
+            text = f"POOL_ARGS={' '.join(link)}\n"
+            if self.ports_files.get(user) == text:
+                continue
+            path = os.path.join(self.run_dir, PORTS_DIR, f"{user}.env")
+            try:
+                with open(path) as f:
+                    old = f.read()
+            except OSError:
+                old = None
+            self.ports_files[user] = text
+            if old == text:
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w") as f:
+                f.write(text)
+            os.replace(path + ".tmp", path)
+            log(f"{user}: {text.strip()}")
+            if old is not None:
+                self.unit("try-restart", unit)
 
     def _env_path(self, inst):
         return os.path.join(self.run_dir, "usbhost", f"{inst}.env")

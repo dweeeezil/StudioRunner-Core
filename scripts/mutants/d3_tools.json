@@ -1,0 +1,92 @@
+[
+ {
+  "name": "the pool's blocks swapped",
+  "file": "tools/devd.py",
+  "old": "return [\"-l\", f\"pool:{i}\", \"-L\", f\"pool:{o}\"]",
+  "new": "return [\"-l\", f\"pool:{o}\", \"-L\", f\"pool:{i}\"]"
+ },
+ {
+  "name": "no inputs: the link in is 0",
+  "file": "tools/devd.py",
+  "old": "i = alloc.inp.start if alloc.inp.n else alloc.out.start",
+  "new": "i = alloc.inp.start"
+ },
+ {
+  "name": "no outputs: the link out is 0",
+  "file": "tools/devd.py",
+  "old": "o = alloc.out.start if alloc.out.n else alloc.inp.start",
+  "new": "o = alloc.out.start"
+ },
+ {
+  "name": "the pool taken for a link card",
+  "file": "tools/devd.py",
+  "old": "    if not seg.link:\n        i = alloc",
+  "new": "    if seg.link:\n        i = alloc"
+ },
+ {
+  "name": "no room still bridged",
+  "file": "tools/devd.py",
+  "old": "    if alloc.total == 0 or seg is None:\n        return None\n    if not seg.link:",
+  "new": "    if seg is None:\n        return None\n    if not seg.link:"
+ },
+ {
+  "name": "the default table is TODAY's",
+  "file": "tools/devd.py",
+  "old": "segments=devd_pool.D3, state=None",
+  "new": "segments=devd_pool.TODAY, state=None"
+ },
+ {
+  "name": "ports files never written",
+  "file": "tools/devd.py",
+  "old": "        self._bridges()\n        self._ports_files()\n",
+  "new": "        self._bridges()\n"
+ },
+ {
+  "name": "a first write restarts the unit",
+  "file": "tools/devd.py",
+  "old": "            if old is not None:\n                self.unit(\"try-restart\", unit)",
+  "new": "            self.unit(\"try-restart\", unit)"
+ },
+ {
+  "name": "a changed file restarts nothing",
+  "file": "tools/devd.py",
+  "old": "            if old is not None:\n                self.unit(\"try-restart\", unit)",
+  "new": "            if old is None:\n                self.unit(\"try-restart\", unit)"
+ },
+ {
+  "name": "the same file written and restarted",
+  "file": "tools/devd.py",
+  "old": "            if old == text:\n                continue\n",
+  "new": ""
+ },
+ {
+  "name": "the units swapped",
+  "file": "tools/devd.py",
+  "old": "PORT_UNITS = {\"computer\": \"fpgamixer-usb-bridge.service\", \"network\": \"fpgamixer-avb-engine.service\"}",
+  "new": "PORT_UNITS = {\"computer\": \"fpgamixer-avb-engine.service\", \"network\": \"fpgamixer-usb-bridge.service\"}"
+ },
+ {
+  "name": "the file without its variable",
+  "file": "tools/devd.py",
+  "old": "text = f\"POOL_ARGS={' '.join(link)}\\n\"",
+  "new": "text = f\"{' '.join(link)}\\n\""
+ },
+ {
+  "name": "old segments' blocks kept",
+  "file": "tools/devd_pool.py",
+  "old": "if \"segment\" not in v or v[\"segment\"] in names}",
+  "new": "}"
+ },
+ {
+  "name": "the pool's ring not checked",
+  "file": "tools/avb_net.py",
+  "old": "    if cfg[\"queue_periods\"] * p + POOL_LEAD >= POOL_RING_FRAMES:\n        raise",
+  "new": "    if False:\n        raise"
+ },
+ {
+  "name": "a period that isn't whole PDUs",
+  "file": "tools/avb_net.py",
+  "old": "    if p <= 0 or p % cfg[\"frames_per_pdu\"]:",
+  "new": "    if p <= 0:"
+ }
+]

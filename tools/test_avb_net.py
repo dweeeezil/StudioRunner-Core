@@ -94,7 +94,7 @@ class Config(unittest.TestCase):
         self.assertIn("frames_per_pdu", str(cm.exception))
 
     def test_bridge_limits_refused(self):
-        for repl in ({"period_frames = 96": "period_frames = 1602"},   # > 1600
+        for repl in ({"period_frames = 96": "period_frames = 1602"},   # 2 x 1602 > the ring
                      {"periods = 4": "periods = 7"},                    # link: 2..6
                      {"queue_periods = 2": "queue_periods = 4"},        # must be < periods
                      {"queue_periods = 2": "queue_periods = 1"},        # the engine needs 2

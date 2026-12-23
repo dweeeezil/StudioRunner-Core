@@ -11,7 +11,7 @@ given out on its own.
     TODAY   the tc1 bitstream's three links, fixed by the FPGA (each link is
             opened by one program): ports 1-4 the USB host link (one
             interface at a time), 5-12 the computer, 13-20 the network.
-            The order is mixer_hw.IO_PORTS's (the tests check it).
+            (Before D3; the tests that use it still do.)
     D3      one segment of 192 ports each way, for every kind of device.
 
 The rules (sec. 13.4, PQ1 and PQ2 decided 2026-12-21):
@@ -132,7 +132,10 @@ class Pool:
 
     def __init__(self, segments, memory=None):
         self.segments = tuple(segments)
-        self.memory = {k: dict(v) for k, v in (memory or {}).items()}
+        names = {s.name for s in self.segments}
+        # a block in a segment this table hasn't (TODAY's, after D3) is gone
+        self.memory = {k: dict(v) for k, v in (memory or {}).items()
+                       if "segment" not in v or v["segment"] in names}
         self.present = {}        # id -> Allocation, in arrival order
 
     def segment(self, name):

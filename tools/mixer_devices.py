@@ -500,12 +500,12 @@ class SimAvb:
 class SimDevices:
     """The simulator's devd: made-up devices, plugged and unplugged by the
     simulator's /<name>/sim/plug and /<name>/sim/unplug "<id>", given ports
-    by devd's allocator (devd_pool) on today's pool, as on the board: the
-    computer always there, one USB device at a time on the 4 USB-host ports
-    (a second one gets "no room"). AVB devices (SimAvb.CATALOG) are listed
-    and connected by devd's own AVB code (devd.Devd), on SimAvb's made-up
-    network: one talker heard at a time on ports 13-20, every fed listener
-    on the same 13-20 out."""
+    by devd's allocator (devd_pool) on D3's pool of 192 ports, as on the
+    board: the computer always there on ports 1-8, the network on 9-16, USB
+    devices from 17 on as they are plugged. AVB devices (SimAvb.CATALOG) are
+    listed and connected by devd's own AVB code (devd.Devd), on SimAvb's
+    made-up network: one talker heard at a time on ports 9-16, every fed
+    listener on the same 9-16 out."""
 
     FIXED = (("computer", "usbDevice", "Computer (USB)", 8, 8),)
     CATALOG = {
@@ -519,11 +519,11 @@ class SimDevices:
     }
     DEFAULT = ("sim:mac", "sim:interface")
 
-    def __init__(self, plugged=DEFAULT):
+    def __init__(self, plugged=DEFAULT, segments=None):
         import devd                 # here: the board's server never needs it
         import devd_pool
         self.avb = SimAvb()
-        self.devd = devd.Devd(fs=None, segments=devd_pool.TODAY, run_dir=None, strings_for=None,
+        self.devd = devd.Devd(fs=None, segments=segments or devd_pool.D3, run_dir=None, strings_for=None,
                               unit=lambda *a, **k: None, avb_read=self.avb.report,
                               avb_send=self._avb_send)
         self.pool = self.devd.pool

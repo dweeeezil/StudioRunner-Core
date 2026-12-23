@@ -11,8 +11,10 @@
 #   1. fm_gray (mclk) -> fm_s1 (aclk)      the frame count, Gray-coded: one bit
 #      moves per strobe, so the bound only has to keep the bits' skew below
 #      one source period; 10 ns (one aclk period) as for the FIFO pointers
-#   2. enable (aclk, the driver's register, outside) -> en_m_s[0] (mclk)
-#      a level into a 2FF synchronizer
+#   2. en_q (aclk: `enable` registered inside the module) -> en_m_s[0] (mclk)
+#      a level into a 2FF synchronizer. (d3chk, 2026-12-22: the crossing
+#      started at the control window's register, outside the module, and a
+#      -datapath_only bound needs a -from, so it went unconstrained.)
 #   3. ev_tog (mclk) -> ev_s1 (aclk)       four event toggles into 3FF edge
 #      detectors, each moving at most once per mclk cycle
 # =============================================================================
@@ -25,7 +27,6 @@ set_max_delay -datapath_only 10.000 \
     -from [get_cells {ev_tog_reg[*]}] \
     -to   [get_cells {ev_s1_reg[*]}]
 
-# The enable level comes from outside the module (the control window), so
-# only its destination is named here.
 set_max_delay -datapath_only 10.000 \
+    -from [get_cells en_q_reg] \
     -to   [get_cells {en_m_s_reg[0]}]

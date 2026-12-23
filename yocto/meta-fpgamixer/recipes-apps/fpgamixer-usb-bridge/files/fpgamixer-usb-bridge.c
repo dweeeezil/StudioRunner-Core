@@ -37,8 +37,15 @@
  * Everything is logged to stderr (journald under systemd), including the
  * full hw-params space of a device that refuses its setup.
  *
- * Usage: fpgamixer-usb-bridge [-g GADGET] [-l LINK] [-v]
- *        defaults hw:UAC2Gadget, hw:FPGAmixerLink
+ * D3: the link is the port pool (bridge_core's "pool:N" sides): -l is the
+ * block into the core (the computer's 8 inputs), -L the block out of it (its
+ * 8 outputs), both written by fpgamixer-devd into
+ * /run/fpgamixer/ports/computer.env, which the unit reads. An ALSA link
+ * card's name works too (the same card both ways), as before D3.
+ *
+ * Usage: fpgamixer-usb-bridge -l LINK_IN [-L LINK_OUT] [-g GADGET] [-v]
+ *        LINK_IN, LINK_OUT  e.g. pool:1 (LINK_OUT: LINK_IN's by default)
+ *        GADGET             default hw:UAC2Gadget
  */
 #define _GNU_SOURCE
 #include "bridge_core.h"
@@ -144,20 +151,25 @@ static void pitch_stop(void *ctx)
 
 int main(int argc, char **argv)
 {
-	const char *gadget = "hw:UAC2Gadget", *link = "hw:FPGAmixerLink";
+	const char *gadget = "hw:UAC2Gadget", *link = NULL, *link_out = NULL;
 	pthread_t ta, tb;
 	int c;
 
-	while ((c = getopt(argc, argv, "g:l:v")) != -1) {
+	while ((c = getopt(argc, argv, "g:l:L:v")) != -1) {
 		switch (c) {
 		case 'g': gadget = optarg; break;
 		case 'l': link = optarg; break;
+		case 'L': link_out = optarg; break;
 		case 'v': bridge_verbose = 1; break;
 		default:
-			fprintf(stderr, "usage: %s [-g gadget] [-l link] [-v]\n", argv[0]);
-			return 2;
+			goto usage;
 		}
 	}
+	if (!link || optind != argc)
+		goto usage;
+	if (!link_out)
+		link_out = link;
+	bridge_log("computer: in -> %s, out <- %s", link, link_out);
 
 	/* the ctl device of a "hw:NAME" PCM is "hw:NAME" too */
 	struct pitch pa = { .card = gadget, .name = "Capture Pitch 1000000",
@@ -175,7 +187,7 @@ int main(int argc, char **argv)
 		.update_s = UPDATE_MS / 1000.0, .servo = &sa,
 	};
 	struct bridge_dir b = {
-		.name = "B pl->mac", .cap_dev = link, .play_dev = gadget,
+		.name = "B pl->mac", .cap_dev = link_out, .play_dev = gadget,
 		.cap_fmt = SND_PCM_FORMAT_S24_LE, .play_fmt = SND_PCM_FORMAT_S24_3LE,
 		.channels = CHANNELS, .rate = RATE, .period = PERIOD, .periods = PERIODS,
 		.target = TARGET, .coarse = COARSE, .hold_s = HOLD_S,
@@ -188,4 +200,7 @@ int main(int argc, char **argv)
 	pthread_join(ta, NULL);
 	pthread_join(tb, NULL);
 	return bridge_failed ? 1 : 0;
+usage:
+	fprintf(stderr, "usage: %s -l LINK_IN [-L LINK_OUT] [-g gadget] [-v]\n", argv[0]);
+	return 2;
 }

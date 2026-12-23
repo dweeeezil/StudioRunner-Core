@@ -53,7 +53,8 @@
 // ----- Clocks -----
 // aclk (the AXI side, pl_clk0) and mclk are unrelated. The only crossings:
 // the two async_fifos; the frame count, Gray-coded into a 2FF synchronizer
-// (it moves by one per strobe, so one bit is in flight); `enable`, a level
+// (it moves by one per strobe, so one bit is in flight); `enable` (as
+// registered on aclk, en_q), a level
 // into a 2FF synchronizer; four event toggles into 3FF edge detectors (at
 // most one event of each kind per mclk cycle, aclk being > 2x faster).
 // Constrained by constraints/pcm_pool_link.xdc (scoped to this module).
@@ -194,6 +195,7 @@ module pcm_pool_link #(
     // =========================================================================
     logic [31:0] fm;                                  // the last strobe's number
     (* DONT_TOUCH = "TRUE" *) logic [31:0] fm_gray;   // CDC launch (pcm_pool_link.xdc)
+    (* DONT_TOUCH = "TRUE" *) logic en_q;           // enable on aclk (set below): the CDC launch
     (* ASYNC_REG = "TRUE" *) logic [1:0] en_m_s;
     logic        en_m;
 
@@ -203,7 +205,7 @@ module pcm_pool_link #(
             fm_gray <= '0;
             en_m_s  <= '0;
         end else begin
-            en_m_s <= {en_m_s[0], enable};
+            en_m_s <= {en_m_s[0], en_q};        // from aclk's register (pcm_pool_link.xdc)
             if (frame_i) begin
                 fm      <= fm + 1'b1;
                 fm_gray <= bin2gray(fm + 1'b1);
@@ -379,7 +381,7 @@ module pcm_pool_link #(
     (* ASYNC_REG = "TRUE" *) logic [3:0]  ev_s1, ev_s2;
     logic [3:0]  ev_s3;
     logic [31:0] frames_prev;
-    logic        tick, en_q;
+    logic        tick;
     logic [15:0] irq_cnt;
     logic [$clog2(IRQ_W+1)-1:0] irq_w;
 

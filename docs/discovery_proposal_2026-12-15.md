@@ -1274,3 +1274,73 @@ The state can be saved before flashing and put back after, as for `dy1`. The rou
   - `busy` without the write channel is equivalent: each writer stays busy until its own burst's response. Phase G checks that `busy` covers a burst and a slow response.
   - Tooling: XSim was often blocked by Windows Defender here ("child exe not found"), so `mutate_sv.ps1` now tries a run three times and `xsim_regress.ps1` waits for a snapshot that is still held open. Neither counts as a verdict.
 - **Not yet:** the register windows (`poolctl`/`poolstat`, §15.2) and everything of stage 2.
+
+**Stage 2 (2026-12-22): the core's edges, the windows, the block design.** Committed in `bc5c71a`; the check build after it.
+
+- **The core's edges** (`architecture_modules.md` §2.2): `pcm_portpatch_in` / `pcm_portpatch_out` take the port stream (`P` = 192) and give the core its channels, and back. Timecode reads its port from the same stream.
+- **`pcm_pool_regs_axil`**: the two 4 KB windows, `poolctl` (ID `0x5043_5001`) and `poolstat` (ID `0x5053_5001`), as §15.2. `docs/data/windows.toml` lists them; the link windows and the formatters are gone from it.
+- **The block design** (`create_project.tcl`): the three formatters and `link_dma_smc` out. The pool link's master goes through a 1 × 1 SmartConnect to `S_AXI_HPC0_FPD`; its interrupt is `pl_ps_irq0[0]` (GIC SPI 89). The control interconnect has two more ports, at `0x8001_6000` and `0x8001_7000`.
+- **XSim, the full regression: 24 of 24 targets pass.** New or changed:
+  - `topwin`: the top with 192 ports. Ports 20–191 stay silent; channel 17 is patched to port 191 in and port 190 out, then back.
+  - `poolregs`: every word of both windows, the IDs, the resets, and that `poolstat` ignores writes.
+  - `portpatch`: 51 094 checks.
+- **The check build `d3chk`**, against `dy1`'s:
+
+  | | dy1 | d3chk |
+  |---|---|---|
+  | CLB LUTs | 36 944 | **25 545** |
+  | CLB registers | 45 789 | **20 276** |
+  | Block RAM tiles | 44.5 | 44.5 |
+  | DSPs | 53 | 53 |
+  | WNS / WHS | | +3.896 / +0.010 ns, no failing paths |
+  | Methodology | | no critical warnings |
+
+  The first try failed timing on the pool link's enable crossing. Its `set_max_delay -datapath_only` had no `-from` (Vivado ignores it then), so `rw_flat_reg[0]` → `en_m_s_reg[0]` was timed as a normal path (−3.568 ns). Now the crossing starts at a register of its own, `en_q` (on `aclk`, `DONT_TOUCH`), and the constraint names it. The `pool` testbench passes with the change.
+
+**Stage 3 (2026-12-22): Linux, the bridges, devd, the server.** Uncommitted.
+
+- **The driver, `fpgamixer-pool`** (`recipes-kernel/fpgamixer-pool`, ~300 lines; `fpgamixer-link-card` is removed):
+  - A platform driver for `compatible = "fpgamixer,pcm-pool"`, with `reg-names` `ctl` and `stat`. It checks both IDs and the frame size.
+  - It allocates both rings with `dmam_alloc_coherent` (ring_log2 10: 1 MB each), stops the PL (waits ≤ 10 ms for `busy`), writes the bases, `RING_LOG2` and `IRQ_PERIOD` (48 frames: 1 ms), then enables.
+  - `/dev/fpgamixer-pool` (mode 0660): `mmap` gives the status page at 0 (read-only, uncached), the ring into the core at 16 MB (read-write) and the ring out of it at 32 MB (read-only). `read()` returns a u32: the interrupts since this file's last read. `poll()` wakes on the next interrupt.
+  - Module parameters `ring_log2` and `irq_period`. It cross-compiles clean with `W=1` against the image's kernel.
+  - The DT node is in `system-user.dtsi` (the pool link is RTL, not IP, so sdtgen gives it no node): `fpgamixer-pool@80016000`, both windows, `interrupts = <0 89 1>`. The link-card nodes and the formatter overrides are gone.
+- **`libpcmpool`** (`fpgamixer-bridge-core/pcmpool.{c,h}`):
+  - `pool_open` (the device, or `sim:PATH` for the simulated pool; `FPGAMIXER_POOL` overrides) checks the ID, P and the ring.
+  - Blocks: `pool_block_init` (first port, count, direction), `pool_restart` (to the core: a queue ahead of `RX_NEXT`, at least LEAD and less than a ring; from the core: the frame after `TX_LAST`), `pool_queued`, `pool_write`, `pool_skip`, `pool_avail`, `pool_read`.
+  - A write inside LEAD is `-EPIPE` and counted `late`. A write past a ring is `-EAGAIN`. A read more than a ring behind is `-EPIPE` and counted `lost`. A read is checked again after the copy, in case the PL came round meanwhile.
+  - Counters are unwrapped to 64 bits.
+- **The simulated pool** (`pcmpool_sim.{c,h}`, also a program `pcmpool-sim`): a thread or process acting as the PL on a file laid out as the driver's map. It runs in 50 µs batches, fetching frame *f* + 2 and zeroing it as the PL does. It can loop ports, generate a pattern on ports, and check a pattern on ports (good, silent, wrong, jumps, gaps, delay). `-s mono` starts its frame counter at the machine's clock, so that two simulated pools agree.
+- **Tests, on the VM with ASan and UBSan:**
+  - `test_pcmpool`: open, a loop through the core, two blocks in one ring, late, room, lost, the counter wrapping, bounds, and the edges (256 ports, an ID that isn't the pool's, wake-ups and missed ones, where a restart puts a block, a write inside LEAD, the oldest frame). **PASS**, five runs in a row.
+  - **Mutants** (`mutate_pcmpool.py`): **23 of 23** killed. The first run caught 13 of 25. Two survivors were equivalent and are left out (unwrap without its sign: the counters never go back; `first > ports`: the count check refuses it anyway); the rest were gaps, now tested. Two of those gaps were checks that raced the simulated pool: a check that a write past a ring is refused could pass because the pool had moved on meanwhile. Every check is now a bound that holds whatever the pool does meanwhile.
+- **The bridges.** `bridge_core` gets a side layer: a side is an ALSA PCM or a pool block, picked by the device string `pool:N` (N, the first port, from 1). A pool side must be S24_LE at 48 kHz; its buffer is clamped to the ring. The rest of the direction loop (the queue at its target, the servo, xruns, stalls) is as it was. `test_bridge_pool`: one direction pool → pool, through a simulated core, every frame good and in order; a block outside the pool and an S32 pool side are refused. **PASS.**
+  - **usb** (the computer): `-l` the block into the core, `-L` the block out (default: the same); the unit reads `POOL_ARGS` from `/run/fpgamixer/ports/computer.env`.
+  - **usbhost**: `-l` / `-L` likewise, from devd. On the pool its link side has exactly the carried channels, any number. The cap at 8 now applies to a link card only.
+  - **The AVB engine**: `link_pool.c` behind `link.h`. `link_wait` returns when a block has played (at most queue − 1 left). It doesn't wait for the next interrupt: within one interrupt of the boundary it sleeps the frames that are left, since the engine times each block by when it is woken. The first run woke up to 1 ms late, and the engine re-centred and clicked. A late writer, a reader a ring behind and a stopped pool are each one restart, counted as xruns or stalls. The unit reads `/run/fpgamixer/ports/network.env`. Tests:
+    - `test_link_pool`: a round trip through a loop in the core, in order, 4.1 ms; the three restarts; refusals. **PASS.**
+    - `test_engine.py` with `POOL=1`: the engine built with `link_pool.c`, each end's core a `pcmpool-sim`. **10 of 10** cases pass. The link-fault cases are link_sim's and don't run on the pool. The delay check allows 4 ms more on the pool, since the pool counts the queue to the core. Without `POOL`, as before: 13 of 13. `run_tests.sh` runs both, and `test_link_pool`.
+  - Every recipe that builds `bridge_core` builds `pcmpool.c` too; the AVB engine no longer needs alsa-lib.
+- **devd**:
+  - `D3` is the default table.
+  - Remembered blocks in segments the table doesn't have (TODAY's) are dropped on load.
+  - A usbhost bridge gets `-l pool:<its first port in> -L pool:<its first port out>`. A direction without ports takes the other's, and isn't opened.
+  - The computer's and the network's blocks go into `/run/fpgamixer/ports/computer.env` and `network.env`, as `POOL_ARGS=…`. A file is written only when it changes. Its unit is restarted (`try-restart`) only if the file existed with something else in it, so a restart of devd never pauses the board's talker. At boot the units retry (`RestartSec`) until their file is there.
+  - On a fresh pool: the computer 1–8, the network 9–16, USB devices from 17 on.
+  - Tests: the D3 class in `test_devd` (the default table, the two ports files, no restart on a devd restart, a restart when a file changed, TODAY's blocks forgotten, inputs-only and outputs-only links).
+- **The server and the tools:**
+  - `mixer_hw.py`: `LinkStatHW` and the three `linkstat` windows go; `PoolCtlHW` (read only: the driver owns it) and `PoolStatHW` come. `io_ports()` returns the pool's P, or None without the pool. `IO_PORTS` goes.
+  - The `pool [seconds]` command replaces `link`, `link2` and `link3`. `health` prints one pool line instead of three link lines. `patch` and `timecode` print port numbers, since the names are devd's.
+  - The server checks the patch windows' port count against the pool's P (without the pool, against each other), and the timecode window's likewise.
+  - The simulator uses `D3`. The synthetic timecode's behaviours moved with the ports to the simulated interface's inputs (17–20) and the computer's 1–2. `timecode_controller_spec` §8 says so.
+  - `avb_net.py`: the AVB block is bounded by the pool's ring (queue × period + LEAD < 1024), no longer by the link card's 6–1600 frames.
+  - Facts: OK.
+- **Tests:** all 32 tools suites pass on the VM. Many server and simulator tests named literal port numbers, and now use D3's. The test helper `ep()` still names a channel by its old port, and `d3_port()` gives its port now. Two tests changed meaning: on 192 ports a 20-channel device fits, so running out of room is tested on TODAY's table, in `test_mixer_devices` and `test_devd_pool`.
+- **Mutants:**
+  - `scripts/mutants/d3_tools.json` (devd, devd_pool, avb_net): **15 of 15** caught, with `mutate_py.ps1`, which now copies the top and `avb.conf` for the tests that read them. The first run caught 14 of 16. One survivor was a gap (filled). The other was a dead branch (removed).
+  - `scripts/mutants/d3_hw.json` (the pool windows and the server's port checks): **14 of 14** caught, run on the VM, because those tests need Linux's `mmap` flags. The one survivor of the first run (a stopped pool in `health`) was a gap.
+- **Not yet, for stage 4:**
+  - the hand-derived SDT from `d3chk`'s XSA. It needs nodes named `…@80016000` and `…@80017000`, since `mixer_hw` looks a window up by its node before it touches the bus, and the formatter and link nodes removed;
+  - `gen-machine-conf`, the image, and the check inside it;
+  - the driver, the units and the ports files on real hardware;
+  - the bench.

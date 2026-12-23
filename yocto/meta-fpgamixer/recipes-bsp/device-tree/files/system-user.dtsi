@@ -54,82 +54,26 @@
 };
 
 /*
- * PS <-> PL audio link (Phase 8, docs/phase8_status_2026-09-25.md sec. 14).
+ * The port pool (D3, docs/discovery_proposal_2026-12-15.md sec. 15; until D3
+ * three PS <-> PL links here, each an AMD Audio Formatter with an ALSA card
+ * from fpgamixer-link-card: see git history before D3).
  *
- * link_formatter is the AMD Audio Formatter in the PL (sdtgen names it after
- * the BD cell, so this block needs a Phase 8+ bitstream/XSA). Its driver is
- * only a platform component; fpgamixer-link-card (a module in this layer)
- * makes it the ALSA card "FPGAmixerLink".
- *
- * mclk-frequency is the NOMINAL audio master clock: it sets the formatter's
- * MM2S Fs multiplier to 12288000 / 48000 = 256, one frame per core frame.
- * Since Phase 9 (P9.4) the real mclk is locked to gPTP (the MMCM runs at
- * +11 ppm nominal and fpgamixer-mediaclock steers it), so it is 12.288 MHz on
- * the network's time.
- *
- * xlnx,tx / xlnx,rx are REQUIRED on the formatter node although they point
- * back at our own card node: on AES->PCM capture the driver reads
- * nodes[capture]->name with no NULL check, so without them the first capture
- * would oops. The card node's name must not contain "hdmi", "sdi" or "dp"
- * (the driver strstr()s for those). The formatter also spawns AMD's
- * xlnx_snd_card device from these phandles; its probe finds no
- * "xlnx,snd-pcm" here and gives up with one "platform node not found".
+ * pcm_pool_link is RTL in fpgamixer_top, not an IP, so sdtgen gives it no
+ * node: this is it. Its two windows (src/rtl/pcm_pool_regs_axil.sv) are on
+ * the control SmartConnect, its interrupt is pl_ps_irq0[0] (GIC SPI 89,
+ * the port's sensitivity is EDGE_RISING in the BD), and its DMA master is on
+ * S_AXI_HPC0_FPD, which needs no node. The driver is fpgamixer-pool (a module
+ * in this layer): /dev/fpgamixer-pool.
  */
 / {
-	fpgamixer_link: fpgamixer-link {
-		compatible = "fpgamixer,pcm-link-card";
-		audio-formatter = <&link_formatter>;
-		mclk-frequency = <12288000>;
+	fpgamixer_pool: fpgamixer-pool@80016000 {
+		compatible = "fpgamixer,pcm-pool";
+		reg = <0x0 0x80016000 0x0 0x1000>,
+		      <0x0 0x80017000 0x0 0x1000>;
+		reg-names = "ctl", "stat";
+		interrupt-parent = <&gic>;
+		interrupts = <0 89 1>;		/* IRQ_TYPE_EDGE_RISING */
 	};
-};
-
-&link_formatter {
-	xlnx,tx = <&fpgamixer_link>;
-	xlnx,rx = <&fpgamixer_link>;
-};
-
-/*
- * PS <-> PL link #2 (Phase 9, P9.5, docs/phase9_status_2026-09-26.md sec. 6.8):
- * the AVB front door's PL half, core channels 12-19. The same driver, one more
- * card node; fpgamixer,card-name gives it a fixed name whatever the probe
- * order (link #1 above keeps the driver's default, FPGAmixerLink, which the
- * USB bridge opens). link2_formatter needs a P9.5+ (phase9) bitstream/XSA.
- * The same rules as above: xlnx,tx / xlnx,rx required, and no "hdmi", "sdi"
- * or "dp" in the node name.
- */
-/ {
-	fpgamixer_link2: fpgamixer-link2 {
-		compatible = "fpgamixer,pcm-link-card";
-		audio-formatter = <&link2_formatter>;
-		mclk-frequency = <12288000>;
-		fpgamixer,card-name = "FPGAmixerLink2";
-	};
-};
-
-&link2_formatter {
-	xlnx,tx = <&fpgamixer_link2>;
-	xlnx,rx = <&fpgamixer_link2>;
-};
-
-/*
- * PS <-> PL link #3 (Phase 11, H.3/H.4, docs/phase11_status_2026-09-30.md
- * sec. 8.7): the USB host front door's PL half (fpgamixer-usbhost-bridge
- * opens it), core channels 0-3 (its channels 4-7 aren't connected).
- * link3_formatter needs a p11h3+ (phase9) bitstream/XSA. The same rules as
- * above.
- */
-/ {
-	fpgamixer_link3: fpgamixer-link3 {
-		compatible = "fpgamixer,pcm-link-card";
-		audio-formatter = <&link3_formatter>;
-		mclk-frequency = <12288000>;
-		fpgamixer,card-name = "FPGAmixerLink3";
-	};
-};
-
-&link3_formatter {
-	xlnx,tx = <&fpgamixer_link3>;
-	xlnx,rx = <&fpgamixer_link3>;
 };
 
 /*

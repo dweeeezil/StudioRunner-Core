@@ -18,6 +18,13 @@ if (Test-Path "$repo\src\lib\model") {
 # the LTC encoder (test_mixer_timecode checks the decoding against it)
 New-Item -ItemType Directory -Force "$work\src\sim" | Out-Null
 Copy-Item "$repo\src\sim\ltc_gen.py" "$work\src\sim\ltc_gen.py"
+# the top's P (test_devd_pool: D3's table is the whole pool) and the AVB
+# config (test_avb_net reads the repo's)
+New-Item -ItemType Directory -Force "$work\src\rtl" | Out-Null
+Copy-Item "$repo\src\rtl\fpgamixer_top.sv" "$work\src\rtl\fpgamixer_top.sv"
+$avb = "yocto\meta-fpgamixer\recipes-apps\fpgamixer-avb\files"
+New-Item -ItemType Directory -Force "$work\$avb" | Out-Null
+Copy-Item "$repo\$avb\avb.conf" "$work\$avb\avb.conf"
 
 function Run-Tests {
     Push-Location "$work\tools"

@@ -7,6 +7,14 @@ changed. Linux, gcc, no root; the cases run side by side, each in its own
 private network:
 
     python3 test_engine.py [case ...]
+    POOL=1 python3 test_engine.py [case ...]
+
+POOL=1 (D3): the engine is built with link_pool.c, the port pool's link, and
+each end's core is a simulated pool (pcmpool-sim, from fpgamixer-bridge-core)
+that sends the pattern on the engine's ports out of the core and checks its
+ports into the core, as link_sim.c does. The cases that break the link on
+purpose (SIM_FAULT, link_sim.c's) don't run then: the pool's restarts are
+libpcmpool's, tested by test_pcmpool.c.
 """
 import os
 import re
@@ -18,7 +26,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = "fpgamixer-avb-engine.c avb_engine.c avb_stream.c aaf.c pkt_io.c table.c link_sim.c"
+POOL = os.environ.get("POOL") == "1"
+BC = os.path.join(HERE, "..", "..", "fpgamixer-bridge-core")
+SRC = ("fpgamixer-avb-engine.c avb_engine.c avb_stream.c aaf.c pkt_io.c table.c "
+       + (f"link_pool.c {BC}/pcmpool.c -I{BC}" if POOL else "link_sim.c"))
+SIM_SRC = f"{BC}/pcmpool_sim.c -I{BC} -DPOOL_SIM_MAIN"
+POOL_IN, POOL_OUT = 1, 9          # the engine's ports: in 1-8, out 9-16 (devd's numbers)
 B_ID, M_ID, X_ID = "00:18:3E:05:06:48:0000", "00:23:A4:0D:54:94:0000", "00:11:22:33:44:55:0001"
 B_MAC, M_MAC, X_MAC = "91:E0:F0:00:FE:00", "91:E0:F0:00:30:A1", "91:E0:F0:00:30:A2"
 CABLE = """
@@ -42,8 +55,24 @@ class End:
         self.start()
 
     def start(self):
+        link = ["-l", "sim"]
+        if POOL:
+            pool = self.path + ".pool"
+            if not getattr(self, "core", None):
+                ppm = self.env.get("SIM_PPM", "0")
+                self.core = subprocess.Popen(
+                    [os.path.join(HERE, "pool_sim"), pool, "-m", ppm, "-s", "mono",
+                     "-g", f"{POOL_OUT - 1},8", "-c", f"{POOL_IN - 1},8", "-o", self.path + ".sim"],
+                    stdout=self.log, stderr=self.log)
+                for _ in range(100):
+                    if os.path.exists(pool) and os.path.getsize(pool) > 0:
+                        break
+                    time.sleep(0.01)
+                time.sleep(0.05)
+            self.env["FPGAMIXER_POOL"] = "sim:" + pool
+            link = ["-l", f"pool:{POOL_IN}", "-L", f"pool:{POOL_OUT}"]
         self.p = subprocess.Popen([os.path.join(HERE, "engine_sim"), "-t", self.path + ".tab",
-                                   "-c", "monotonic"], env=self.env, stdout=self.log,
+                                   "-c", "monotonic"] + link, env=self.env, stdout=self.log,
                                   stderr=self.log)
 
     def set(self, tx=None, rx=None, how=None, raw=None, audio=None):
@@ -80,6 +109,10 @@ class End:
         if self.p.poll() is None:
             self.p.send_signal(signal.SIGTERM)
             self.p.wait(5)
+        core = getattr(self, "core", None)
+        if core is not None and core.poll() is None:
+            core.send_signal(signal.SIGTERM)
+            core.wait(5)
         return self.p.returncode
 
     def count(self, what):
@@ -135,8 +168,10 @@ def plain(d, how="software"):
         # one while a receiver that is starting finds the right time
         check(e.count("re-centred") <= 1, f"{e.name}: re-centred {e.count('re-centred')}")
     # captured in a block (2 ms), presented 10 ms later, margin 2 ms, played in
-    # the block after
-    check(12 <= b["delay"] <= 16, f"delay {b['delay']}")
+    # the block after; the pool counts the queue to the core too (2 x 2 ms),
+    # which link_sim.c's core leaves out (it checks a block when it is written)
+    q = 4 if POOL else 0
+    check(12 + q <= b["delay"] <= 16 + q, f"delay {b['delay']}")
 
 
 def direct(d):
@@ -327,8 +362,8 @@ def link_dead(d):
 
 
 CASES = {f.__name__: f for f in (plain, direct, rx_changes, hold, tx_changes, peer_dies,
-                                 bad_table, real_table, setup_change, off_clock, link_lost, link_lost_from,
-                                 link_dead)}
+                                 bad_table, real_table, setup_change, off_clock)
+         + (() if POOL else (link_lost, link_lost_from, link_dead))}
 
 
 def outside(case):
@@ -356,8 +391,9 @@ def inside(case):
             return 1
         finally:
             for e in ends:
-                if e.p.poll() is None:
-                    e.p.kill()
+                for proc in (e.p, getattr(e, "core", None)):
+                    if proc is not None and proc.poll() is None:
+                        proc.kill()
     return 0
 
 
@@ -370,6 +406,12 @@ def main(argv):
         print(cc.stderr)
     if cc.returncode:
         return 1
+    if POOL:
+        cc = subprocess.run(f"gcc -g -O2 -Wall -Wextra -o pool_sim {SIM_SRC}", shell=True,
+                            cwd=HERE, capture_output=True, text=True)
+        if cc.returncode or cc.stderr:
+            print(cc.stderr)
+            return 1
     bad = 0
     # two engines a case: no more cases at once than leave each its core
     with ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) // 2))) as ex:

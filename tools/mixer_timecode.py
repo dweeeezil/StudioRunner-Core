@@ -199,16 +199,18 @@ class HardwareTimecodeSource(TimecodeSource):
 class SyntheticTimecodeSource(TimecodeSource):
     """Deterministic, for tests and the simulator (the controller spec, section
     8): each source behaves differently, so every display state can be reached
-    from the picker. source = port + 1."""
+    from the picker. source = the I/O port (patch entry, from 1): the
+    simulator's devices on D3's pool, 17-20 the USB interface's inputs,
+    1-8 the computer's."""
 
     # source: (fps, nominal, drop, start label, seconds on and off, or None)
     PROFILES = {
-        1: (30.0, 30, False, (1, 0, 0, 0), None),           # Analog 1
-        2: (30000 / 1001, 30, True, (0, 59, 50, 0), None),  # Analog 2, across a dropped minute
-        3: (25.0, 25, False, (1, 0, 0, 0), None),           # Analog 3
-        4: (24000 / 1001, 24, False, (1, 0, 0, 0), None),   # Analog 4
-        5: None,                                            # USB 1: never any timecode
-        6: (30.0, 30, False, (2, 0, 0, 0), (5.0, 3.0)),     # USB 2: runs 5 s, stops 3 s
+        17: (30.0, 30, False, (1, 0, 0, 0), None),          # the interface's Input 1
+        18: (30000 / 1001, 30, True, (0, 59, 50, 0), None), # Input 2, across a dropped minute
+        19: (25.0, 25, False, (1, 0, 0, 0), None),          # Input 3
+        20: (24000 / 1001, 24, False, (1, 0, 0, 0), None),  # Input 4
+        1: None,                                            # the computer's 1: never any timecode
+        2: (30.0, 30, False, (2, 0, 0, 0), (5.0, 3.0)),     # the computer's 2: runs 5 s, stops 3 s
     }
     OTHER = (24.0, 24, False, (1, 0, 0, 0), None)
 

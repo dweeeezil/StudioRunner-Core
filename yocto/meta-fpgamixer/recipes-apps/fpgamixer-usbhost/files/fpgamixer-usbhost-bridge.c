@@ -23,15 +23,17 @@
  * queue).
  *
  * Only the channels with ports are carried and resampled, the first ones in
- * order; the link card always opens at 8, the rest get zeros, and so do a
- * device's outputs without ports (bridge_core's channel remap).
+ * order; a device's outputs without ports get zeros (bridge_core's channel
+ * remap). On the port pool (D3: -l pool:N into the core, -L pool:N out of
+ * it) the blocks are exactly the carried channels, any number; on an ALSA
+ * link card (before D3) it opens at 8 and the rest get zeros.
  *
  * fpgamixer-devd starts it (fpgamixer-usbhost-bridge@.service) when the
  * device has ports and stops it when the device goes or its ports change.
  * It exits when the card goes away; an unplugged device is silence on its
  * core channels (pcm_link plays zeros when starved).
  *
- * Usage: fpgamixer-usbhost-bridge -c CARD [-l LINK]
+ * Usage: fpgamixer-usbhost-bridge -c CARD -l LINK_IN [-L LINK_OUT]
  *            [-i IN -f FORMAT [-r RATE] [-I CARRIED]]
  *            [-o OUT -F FORMAT [-R RATE] [-O CARRIED]]
  *            [-q fastest|medium|best|linear] [-v]
@@ -39,9 +41,9 @@
  *   IN, OUT  the device's capture / playback channels at its rate (0: none)
  *   FORMAT   its sample format each way (ALSA names: S16_LE, S24_3LE, S32_LE, ...)
  *   RATE     its rate each way (default 48000)
- *   CARRIED  how many of them have ports (default all, at most 8)
- *   LINK     default hw:FPGAmixerLink3
- * (H.2 ran it against hw:FPGAmixerLink with the USB bridge stopped.)
+ *   CARRIED  how many of them have ports (default all; at most 8 on a link card)
+ *   LINK_IN  the link into the core: pool:N, its first port (devd's), or a card
+ *   LINK_OUT the link out of the core (default LINK_IN's)
  */
 #define _GNU_SOURCE
 #include "bridge_core.h"
@@ -119,7 +121,7 @@ static int converter_from(const char *q)
 
 static int usage(const char *me)
 {
-	fprintf(stderr, "usage: %s -c CARD [-l LINK] [-i IN -f FORMAT [-r RATE] [-I CARRIED]]\n"
+	fprintf(stderr, "usage: %s -c CARD -l LINK_IN [-L LINK_OUT] [-i IN -f FORMAT [-r RATE] [-I CARRIED]]\n"
 		"       [-o OUT -F FORMAT [-R RATE] [-O CARRIED]] [-q fastest|medium|best|linear] [-v]\n",
 		me);
 	return 2;
@@ -150,23 +152,38 @@ static int side_ok(const char *what, struct side *s)
 	}
 	if (!s->carried || s->carried > s->channels)
 		s->carried = s->channels;
+	return 1;
+}
+
+static int is_pool(const char *link)
+{
+	return !strncmp(link, "pool:", 5);
+}
+
+/* The link side's channel count: a pool block is exactly the carried
+ * channels; a link card opens at LINK_CHANNELS and carries at most that. */
+static unsigned int link_channels(const char *link, struct side *s)
+{
+	if (is_pool(link))
+		return s->carried;
 	if (s->carried > LINK_CHANNELS)
 		s->carried = LINK_CHANNELS;
-	return 1;
+	return LINK_CHANNELS;
 }
 
 int main(int argc, char **argv)
 {
-	const char *card = NULL, *link = "hw:FPGAmixerLink3", *quality = "fastest";
+	const char *card = NULL, *link = NULL, *link_out = NULL, *quality = "fastest";
 	struct side in = { .rate = LINK_RATE }, out = { .rate = LINK_RATE };
 	char dev[64];
 	pthread_t ta, tb;
 	int c, conv;
 
-	while ((c = getopt(argc, argv, "c:l:i:f:r:I:o:F:R:O:q:v")) != -1) {
+	while ((c = getopt(argc, argv, "c:l:L:i:f:r:I:o:F:R:O:q:v")) != -1) {
 		switch (c) {
 		case 'c': card = optarg; break;
 		case 'l': link = optarg; break;
+		case 'L': link_out = optarg; break;
 		case 'i': in.channels = (unsigned int)atoi(optarg); break;
 		case 'f': in.fmt_name = optarg; break;
 		case 'r': in.rate = (unsigned int)atoi(optarg); break;
@@ -180,14 +197,18 @@ int main(int argc, char **argv)
 		default:  return usage(argv[0]);
 		}
 	}
-	if (!card || optind != argc)
+	if (!card || !link || optind != argc)
 		return usage(argv[0]);
+	if (!link_out)
+		link_out = link;
 	if ((conv = converter_from(quality)) < 0) {
 		fprintf(stderr, "bad -q\n");
 		return 2;
 	}
 	if (!side_ok("inputs", &in) || !side_ok("outputs", &out))
 		return 2;
+	const unsigned int link_in_ch = link_channels(link, &in);
+	const unsigned int link_out_ch = link_channels(link_out, &out);
 	if (!in.channels && !out.channels) {
 		fprintf(stderr, "no inputs and no outputs (-i / -o)\n");
 		return 2;
@@ -211,16 +232,16 @@ int main(int argc, char **argv)
 	struct bridge_dir a = {
 		.name = "A usb->pl", .cap_dev = dev, .play_dev = link,
 		.cap_fmt = in.fmt, .play_fmt = SND_PCM_FORMAT_S24_LE,
-		.channels = in.channels, .play_channels = LINK_CHANNELS, .carry = in.carried,
+		.channels = in.channels, .play_channels = link_in_ch, .carry = in.carried,
 		.rate = LINK_RATE, .cap_rate = in.rate, .play_rate = LINK_RATE,
 		.period = PERIOD, .periods = PERIODS,
 		.target = TARGET, .coarse = COARSE, .hold_s = HOLD_S,
 		.update_s = UPDATE_MS / 1000.0, .servo = &ssa, .resampler = &rra,
 	};
 	struct bridge_dir b = {
-		.name = "B pl->usb", .cap_dev = link, .play_dev = dev,
+		.name = "B pl->usb", .cap_dev = link_out, .play_dev = dev,
 		.cap_fmt = SND_PCM_FORMAT_S24_LE, .play_fmt = out.fmt,
-		.channels = LINK_CHANNELS, .play_channels = out.channels, .carry = out.carried,
+		.channels = link_out_ch, .play_channels = out.channels, .carry = out.carried,
 		.rate = LINK_RATE, .cap_rate = LINK_RATE, .play_rate = out.rate,
 		.period = PERIOD, .periods = PERIODS,
 		.target = TARGET, .coarse = COARSE, .hold_s = HOLD_S,
@@ -232,7 +253,7 @@ int main(int argc, char **argv)
 			   dev, in.channels, in.fmt_name, in.rate, in.carried, link);
 	if (out.channels)
 		bridge_log("outputs: %s -> %s, %u ch %s at %u Hz, %u carried",
-			   link, dev, out.channels, out.fmt_name, out.rate, out.carried);
+			   link_out, dev, out.channels, out.fmt_name, out.rate, out.carried);
 	bridge_log("resampler %s", quality);
 	bridge_setup_process(50);
 	if (in.channels)

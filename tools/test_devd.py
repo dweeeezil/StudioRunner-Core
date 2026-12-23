@@ -176,7 +176,13 @@ class Ports(Case):
         a = P.Allocation(M2, "usbHost", 2, 2, "usbhost", P.Block(1, 2), P.Block(1, 2))
         self.assertEqual(devd.bridge_args(card, a, seg)[:4], ["-c", "4", "-l", "hw:FPGAmixerLink3"])
         self.assertIsNone(devd.bridge_args(card, P.Allocation(M2, "usbHost", 2, 2), seg))        # no room
-        self.assertIsNone(devd.bridge_args(card, a, P.Segment("pool", P.KINDS, 1, 192)))         # D3: no link yet
+        a = P.Allocation(M2, "usbHost", 2, 2, "pool", P.Block(17, 2), P.Block(30, 2))
+        self.assertEqual(devd.bridge_args(card, a, P.D3[0])[:6], ["-c", "4", "-l", "pool:17", "-L", "pool:30"])
+        a = P.Allocation(M2, "usbHost", 0, 2, "pool", P.Block(0, 0), P.Block(30, 2))
+        self.assertEqual(devd.link_args(a, P.D3[0]), ["-l", "pool:30", "-L", "pool:30"])   # outputs only
+        a = P.Allocation(M2, "usbHost", 2, 0, "pool", P.Block(17, 2), P.Block(0, 0))
+        self.assertEqual(devd.link_args(a, P.D3[0]), ["-l", "pool:17", "-L", "pool:17"])   # inputs only
+        self.assertIsNone(devd.link_args(P.Allocation(M2, "usbHost", 2, 2), P.D3[0]))     # no room
 
     def test_grows_only_when_not_in_use(self):
         fs = FakeFs(text={"/sys/class/udc/x/state": "configured"})
@@ -194,6 +200,60 @@ class Ports(Case):
         d.command("in-use")
         d.reconcile()
         self.assertEqual(rooms(), [("usb:abcd:0001:B", "ok")])
+
+
+class D3(Case):
+    """The pool (D3): one table of 192 ports; the bridges' links are blocks
+    of it; the computer's and the network's are in ports files."""
+
+    def make(self, state=None, segments=P.D3, fs=None):
+        return super().make(state, segments, fs)
+
+    def ports(self, user):
+        with open(os.path.join(self.run, "ports", f"{user}.env")) as f:
+            return f.read()
+
+    def test_the_default_table_is_d3(self):
+        d = devd.Devd(fs=self.fs, run_dir=self.run, strings_for=None, unit=lambda *a: None)
+        self.assertEqual(d.pool.segments, P.D3)
+
+    def test_the_computer_and_the_network_first(self):
+        self.d.reconcile()
+        self.assertEqual(self.ports("computer"), "POOL_ARGS=-l pool:1 -L pool:1\n")
+        self.assertEqual(self.ports("network"), "POOL_ARGS=-l pool:9 -L pool:9\n")
+        self.assertEqual([u for u in self.units if u[0] == "try-restart"], [])   # written the first time
+        big = self.dev(BIG)
+        first = big["inputs"][0]["port"]
+        self.assertEqual(first, 17)
+        self.assertTrue(self.env("1-1.2").startswith(f"USBHOST_ARGS=-c 0 -l pool:17 -L pool:{big['outputs'][0]['port']} "))
+        n = len([c for c in big["inputs"] if c["port"]])
+        self.assertIn(f" -I {n}", self.env("1-1.2"))
+
+    def test_a_restart_of_devd_restarts_nothing_that_runs(self):
+        self.d.reconcile()
+        self.units.clear()
+        again = self.make(state=json.loads(json.dumps(self.saved[-1])))
+        again.reconcile()
+        self.assertEqual([u for u in self.units if u[0] == "try-restart"], [])
+
+    def test_a_ports_file_that_changed_restarts_its_unit(self):
+        os.makedirs(os.path.join(self.run, "ports"))
+        with open(os.path.join(self.run, "ports", "network.env"), "w") as f:
+            f.write("POOL_ARGS=-l hw:FPGAmixerLink2\n")             # before D3
+        self.d.reconcile()
+        self.assertEqual(self.ports("network"), "POOL_ARGS=-l pool:9 -L pool:9\n")
+        self.assertEqual([u for u in self.units if u[0] == "try-restart"],
+                         [("try-restart", "fpgamixer-avb-engine.service")])
+
+    def test_todays_blocks_are_forgotten(self):
+        st = {"version": 1, "blocks": {BIG: {"segment": "usbhost", "in": [1, 4], "out": [1, 4]},
+                                       "computer": {"segment": "computer", "in": [5, 8], "out": [5, 8]},
+                                       "usb:dead:0001:Z": {"segment": "usbhost", "in": [1, 2]}}}       # missing
+        d = self.make(state=st)
+        d.reconcile()
+        self.assertEqual(self.ports("computer"), "POOL_ARGS=-l pool:1 -L pool:1\n")
+        self.assertEqual(self.dev(BIG)["inputs"][0]["port"], 17)
+        self.assertEqual({v["segment"] for v in self.saved[-1]["blocks"].values()}, {"pool"})
 
 
 class AnyDevice(Case):

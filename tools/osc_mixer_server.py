@@ -1131,8 +1131,10 @@ def build_backends(use_hw, matrix_size, bus_layer=True, identity_from=0, patch=T
     The I/O patch (Phase 15): with the bus layer, the two patch windows
     (mixer_hw.PATCH) add 'source' / 'destination' and make the channel
     counts possible; both or neither (neither = a bitstream from before
-    Phase 15); their channels must match the level stages and their port
-    count mixer_hw.IO_PORTS. The simulator has them unless patch is False."""
+    Phase 15); their channels must match the level stages, and their port
+    counts each other and the port pool's (D3: mixer_hw.io_ports, from the
+    bitstream; which device has which port is devd's). The simulator has
+    them unless patch is False."""
     if not use_hw:
         n = matrix_size
         if not bus_layer:
@@ -1197,12 +1199,16 @@ def build_backends(use_hw, matrix_size, bus_layer=True, identity_from=0, patch=T
         raise RuntimeError(f"patch incomplete: no window "
                            f"{', '.join(n for n in mixer_hw.PATCH if n not in patches)}")
     ip, op = (patches[name] for name in mixer_hw.PATCH)
+    ports = mixer_hw.io_ports()
+    if ports is not None:
+        log(f"PL window 'poolstat': {mixer_hw.open_window('poolstat').describe()}")
     for w, levels in ((ip, il), (op, ol)):
         if w.n != levels.n:
             raise RuntimeError(f"{w.describe()}: {w.n} channels, the level stage {levels.n}")
-        if w.ports != len(mixer_hw.IO_PORTS):
-            raise RuntimeError(f"{w.describe()}: {w.ports} I/O ports, mixer_hw.IO_PORTS lists "
-                               f"{len(mixer_hw.IO_PORTS)} (the port map and the bitstream disagree)")
+        if w.ports != (ports if ports is not None else ip.ports):
+            raise RuntimeError(f"{w.describe()}: {w.ports} I/O ports, the "
+                               f"{'port pool' if ports is not None else 'input patch'} "
+                               f"{ports if ports is not None else ip.ports} (a bitstream that doesn't agree with itself)")
     return add_patch(backends, ip, op)
 
 
@@ -2664,8 +2670,9 @@ def build_timecode_source(use_hw, kind):
         except (RuntimeError, OSError) as e:
             log(f"No timecode ({e.__class__.__name__}: a bitstream without the window)")
             return None
-        if w.ports != len(mixer_hw.IO_PORTS):
-            log(f"No timecode: the window has {w.ports} ports, mixer_hw.IO_PORTS lists {len(mixer_hw.IO_PORTS)}")
+        ports = mixer_hw.io_ports()
+        if ports is not None and w.ports != ports:
+            log(f"No timecode: the window has {w.ports} ports, the port pool {ports}")
             return None
         log(f"PL window 'timecode' at 0x{w.base:08x}: {w.describe()}")
         return mixer_timecode.HardwareTimecodeSource(w)

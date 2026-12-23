@@ -52,18 +52,14 @@ As a bring-up CLI, on the board:
     python3 mixer_hw.py health                # every PL counter worth watching, one line
                                               # per window (hardening T4; fpgamixer-health
                                               # adds the services)
-    python3 mixer_hw.py patch                 # both patch tables with port labels
-                                              # (Phase 15; read only)
+    python3 mixer_hw.py patch                 # both patch tables (Phase 15; read
+                                              # only; the ports' names are devd's)
     python3 mixer_hw.py inserts               # the insert router's tables, decoded,
                                               # and the pools (LF8; read only)
     python3 mixer_hw.py timecode              # the source, the flags and the last
                                               # frame decoded (read only)
-    python3 mixer_hw.py link [seconds]        # PS<->PL link counters (Phase 8);
+    python3 mixer_hw.py pool [seconds]        # the port pool's counters (D3);
                                               # with seconds: deltas and rates
-    python3 mixer_hw.py link2 [seconds]       # the same for link #2 (Phase 9
-                                              # P9.5, card FPGAmixerLink2)
-    python3 mixer_hw.py link3 [seconds]       # the same for link #3 (Phase 11
-                                              # H.3, card FPGAmixerLink3, USB host)
     python3 mixer_hw.py mclk [seconds]        # mclk vs gPTP (Phase 9 P9.3): the
                                               # last interval, or every interval
                                               # for <seconds> and the mean, in ppm
@@ -543,41 +539,66 @@ class DynMeterHW(PeakHW):
     TAP_NAMES = {3: "dynamics reduction"}
 
 
-class LinkStatHW(RegWindow):
-    """A pcm_link status window (src/rtl/pcm_link_stat_regs.sv, Phase 8):
-    read-only, same header, 0x00C = snapshot sequence. Counters are
-    free-running and wrap at 32 bits; take differences (no CLEAR).
-    CONFIG = [31:24] channels PL->PS, [23:16] channels PS->PL,
-    [15:0] PS->PL FIFO depth in words."""
+class PoolCtlHW(RegWindow):
+    """The port pool's control window (src/rtl/pcm_pool_regs_axil.sv, D3).
+    The driver (fpgamixer-pool) owns it: it sets the rings and enables the
+    pool at probe. Read here, never written. CONFIG as poolstat's."""
 
-    ID = 0x4C4B_5001
-    WORDS = ("frames_rx", "frames_tx", "underruns", "starved", "overruns",
-             "tid_errors", "rx_fill", "rx_fill_low", "rx_fill_high", "flags")
+    ID = 0x5043_5001
+    REG_ENABLE, REG_RING_LOG2, REG_IRQ_PERIOD, REG_STATE = 0x100, 0x114, 0x118, 0x11C
+
+    def status(self):
+        st = self.rd(self.REG_STATE)
+        return {"enabled": bool(st & 1), "busy": bool(st & 2),
+                "ring": 1 << self.rd(self.REG_RING_LOG2), "irq_period": self.rd(self.REG_IRQ_PERIOD),
+                "rx_base": self.rd(0x104) | self.rd(0x108) << 32,
+                "tx_base": self.rd(0x10C) | self.rd(0x110) << 32}
+
+    def describe(self):
+        return "the port pool's control (the driver's)"
+
+
+class PoolStatHW(RegWindow):
+    """The port pool's status window (src/rtl/pcm_pool_regs_axil.sv, D3):
+    read-only. CONFIG = [31:24] LEAD (frames fetched ahead), [23:16] log2 of
+    a frame's bytes, [15:0] P, the I/O ports (each way). Counters are
+    free-running and wrap at 32 bits; take differences (no CLEAR). The
+    driver maps the same page for libpcmpool."""
+
+    ID = 0x5053_5001
+    WORDS = ("frames", "rx_next", "tx_last", "irqs", "rx_fetched", "rx_skipped", "rx_late",
+             "rx_stale", "rx_errors", "tx_written", "tx_dropped", "tx_overruns", "tx_errors",
+             "rd_errors", "wr_errors")
+    REG_STATE, REG_RING_LOG2 = 0x140, 0x144
 
     def __init__(self, base, dev="/dev/mem"):
         super().__init__(base, dev)
-        self.n_tx = (self.config >> 24) & 0xFF
-        self.n_rx = (self.config >> 16) & 0xFF
-        self.fifo_words = self.config & 0xFFFF
+        self.ports = self.config & 0xFFFF
+        self.frame_log2 = (self.config >> 16) & 0xFF
+        self.lead = self.config >> 24
 
     def describe(self):
-        return (f"PS<->PL link, {self.n_rx} ch PS->PL, {self.n_tx} ch PL->PS, "
-                f"FIFO {self.fifo_words} words")
+        return f"port pool, {self.ports} ports each way, frames of {1 << self.frame_log2} bytes, lead {self.lead}"
 
     def status(self):
-        return {"snapshots": self.rd(REG_COMMITS)}
+        return {"enabled": bool(self.rd(self.REG_STATE) & 1), "frames": self.rd(0x104)}
 
     def read_all(self):
-        """All words, from one snapshot when possible: re-read if the
-        snapshot sequence moved while reading (a new one lands per frame)."""
-        for _ in range(5):
-            seq = self.rd(REG_COMMITS)
-            vals = {n: self.rd(REG_COEF0 + 4 * k) for k, n in enumerate(self.WORDS)}
-            if self.rd(REG_COMMITS) == seq:
-                break
-        vals["snapshots"] = seq
-        vals["rx_running"] = bool(vals.pop("flags") & 1)
+        vals = {n: self.rd(0x104 + 4 * k) for k, n in enumerate(self.WORDS)}
+        st = self.rd(self.REG_STATE)
+        vals["enabled"], vals["busy"] = bool(st & 1), bool(st & 2)
+        vals["ring"] = 1 << self.rd(self.REG_RING_LOG2)
         return vals
+
+
+def io_ports(open_fn=None):
+    """The I/O ports' count, each way: the pool's P (D3), or None on a
+    bitstream without the pool. Which device has which port is devd's
+    (devices.json), not the bitstream's."""
+    try:
+        return (open_fn or open_window)("poolstat").ports
+    except WindowAbsent:
+        return None
 
 
 U32 = 0xFFFF_FFFF
@@ -738,10 +759,8 @@ class TimecodeHW(RegWindow):
 # (The Audio Formatter at 0x8010_0000 is driver-owned, not listed here.)
 WINDOWS = {
     "matrix":   (0x8000_0000, MatrixHW),
-    "linkstat": (0x8000_1000, LinkStatHW),     # Phase 8 bitstreams only
     "mclk":     (0x8000_2000, MediaClockHW),   # Phase 9 (phase9 bitstreams) only
     "mclkctl":  (0x8000_3000, MediaClockSteerHW),  # Phase 9 P9.4b bitstreams only
-    "linkstat2": (0x8000_4000, LinkStatHW),    # link #2, Phase 9 P9.5 bitstreams only
     # Phase 12 (every PS bitstream from then on): the bus layer. "matrix" is
     # then the input matrix (input -> bus); "busmatrix" is bus -> output.
     "busmatrix": (0x8000_5000, MatrixHW),
@@ -752,8 +771,6 @@ WINDOWS = {
     "inmeter":   (0x8000_9000, InputMeterHW),
     "busmeter":  (0x8000_A000, BusMeterHW),
     "outmeter":  (0x8000_B000, OutputMeterHW),
-    # Phase 11 (H.3): link #3, the USB host front door (core channels 0-3)
-    "linkstat3": (0x8000_C000, LinkStatHW),
     # Phase 15: the I/O patch (every PS bitstream from then on)
     "inpatch":   (0x8000_D000, InputPatchHW),
     "outpatch":  (0x8000_E000, OutputPatchHW),
@@ -767,24 +784,20 @@ WINDOWS = {
     # 2026-11-22: the dynamics and its gain-reduction meters
     "dynpool":   (0x8001_4000, DynPoolHW),
     "dynmeter":  (0x8001_5000, DynMeterHW),
+    # D3 (2026-12-22): the port pool, every I/O port (the link windows at
+    # 0x8000_1000 / 4000 / C000 and their formatters are gone)
+    "poolctl":   (0x8001_6000, PoolCtlHW),
+    "poolstat":  (0x8001_7000, PoolStatHW),
 }
 
 # The pools, in the router's pool order (fpgamixer_top: POOL_GAIN = 0): an
-# explicit copy, like IO_PORTS. (insert type, window). The router's CONFIG
+# explicit copy. (insert type, window). The router's CONFIG
 # must say this many pools; the router and every pool window are present
 # together (an LF8 bitstream) or not at all.
 POOLS = (("gain", "gainpool"), ("eq", "eqpool"), ("dyn", "dynpool"))
 
 # The patch's windows: present together (a Phase 15 bitstream) or not at all.
 PATCH = ("inpatch", "outpatch")
-
-# The I/O ports, in port order: an explicit copy of fpgamixer_top's I/O port
-# map (Phase 15), with the labels the pickers show (decision CS4). Port p is
-# patch entry p + 1; entry 0 is None. Appended, never interleaved. The
-# server checks the count against the patch windows' CONFIG.
-IO_PORTS = (tuple(f"Analog {i}" for i in range(1, 5))     # link #3: the USB host interface
-            + tuple(f"USB {i}" for i in range(1, 9))      # link #1: the computer (USB device)
-            + tuple(f"AVB {i}" for i in range(1, 9)))     # link #2: the network
 
 # The meters: present all together (a Phase 13 bitstream) or not at all.
 METERS = ("inmeter", "busmeter", "outmeter")
@@ -793,7 +806,9 @@ METERS = ("inmeter", "busmeter", "outmeter")
 # at all (older ones, where "matrix" is input -> output).
 BUS_LAYER = ("busmatrix", "inlevel", "buslevel", "outlevel")
 
-COUNTERS = ("frames_rx", "frames_tx", "underruns", "starved", "overruns", "tid_errors")
+# The pool's counters that mean trouble when they move (health, `pool`)
+POOL_TROUBLE = ("rx_late", "rx_stale", "rx_errors", "tx_dropped", "tx_overruns", "tx_errors",
+                "rd_errors", "wr_errors")
 
 
 def open_window(name, dev="/dev/mem"):
@@ -802,22 +817,21 @@ def open_window(name, dev="/dev/mem"):
 
 
 def health_lines(open_fn=None):
-    """The PL side of the health summary (hardening T4): the three links'
+    """The PL side of the health summary (hardening T4): the port pool's
     counters (free-running: compare two summaries), mclk against gPTP, the
     steering, the patch. A window the bitstream lacks says so."""
     open_fn = open_fn or open_window
     out = []
-    for name, label in (("linkstat3", "link3 (USB host)"), ("linkstat", "link1 (USB device)"),
-                        ("linkstat2", "link2 (AVB)")):
-        try:
-            v = open_fn(name).read_all()
-        except (RuntimeError, OSError) as e:
-            out.append(f"{label}: absent ({e.__class__.__name__})")
-            continue
-        out.append(f"{label}: rx {v['frames_rx']} tx {v['frames_tx']} underruns {v['underruns']} "
-                   f"starved {v['starved']} overruns {v['overruns']} tid_errors {v['tid_errors']} "
-                   f"fill {v['rx_fill_low']}..{v['rx_fill_high']} "
-                   f"{'running' if v['rx_running'] else 'NOT RUNNING'}")
+    try:
+        v = open_fn("poolstat").read_all()
+        out.append(f"pool: frames {v['frames']} irqs {v['irqs']} ring {v['ring']}, "
+                   f"rx fetched {v['rx_fetched']} skipped {v['rx_skipped']} late {v['rx_late']} "
+                   f"stale {v['rx_stale']} errors {v['rx_errors']}, tx written {v['tx_written']} "
+                   f"dropped {v['tx_dropped']} overruns {v['tx_overruns']} errors {v['tx_errors']}, "
+                   f"axi rd {v['rd_errors']} wr {v['wr_errors']} "
+                   f"{'running' if v['enabled'] else 'NOT ENABLED'}")
+    except (RuntimeError, OSError) as e:
+        out.append(f"pool: absent ({e.__class__.__name__})")
     try:
         mc = open_fn("mclk")
         v = mc.read_all()
@@ -859,27 +873,25 @@ def _main(argv):
                   f"{w.status()}")
         return 0
 
-    if cmd in ("link", "link2", "link3"):
-        # link           one reading (link2 / link3: the same for link #2 / #3)
-        # link <sec>     two readings <sec> apart: counter deltas and rates
-        ls = open_window({"link": "linkstat", "link2": "linkstat2",
-                          "link3": "linkstat3"}[cmd])
-        a = ls.read_all()
+    if cmd == "pool":
+        # pool           one reading
+        # pool <sec>     two readings <sec> apart: counter deltas and rates
+        ps = open_window("poolstat")
+        print(ps.describe())
+        a = ps.read_all()
         if len(argv) == 3:
-            import time
             dt = float(argv[2])
             time.sleep(dt)
-            b = ls.read_all()
-            for n in COUNTERS:
-                d = (b[n] - a[n]) & 0xFFFF_FFFF
-                print(f"{n:12} +{d:<10} {d / dt:10.1f}/s")
+            b = ps.read_all()
+            for n in PoolStatHW.WORDS:
+                d = (b[n] - a[n]) & U32
+                print(f"{n:12} +{d:<10} {d / dt:10.1f}/s{'  <-' if d and n in POOL_TROUBLE else ''}")
             a = b
         else:
-            for n in COUNTERS:
+            for n in PoolStatHW.WORDS:
                 print(f"{n:12} {a[n]}")
-        print(f"rx_fill      {a['rx_fill']} words (low {a['rx_fill_low']}, "
-              f"high {a['rx_fill_high']} since the stream started; 65535 = never ran)")
-        print(f"rx_running   {a['rx_running']}   snapshots {a['snapshots']}")
+        print(f"ring {a['ring']} frames, {'enabled' if a['enabled'] else 'NOT ENABLED'}"
+              f"{', busy' if a['busy'] else ''}")
         return 0
 
     if cmd == "mclk":
@@ -964,7 +976,7 @@ def _main(argv):
             print(pt.describe())
             for c in range(pt.n):
                 e = pt.read_entry(c)
-                label = "None" if e == 0 else (IO_PORTS[e - 1] if e <= len(IO_PORTS) else f"? {e}")
+                label = "None" if e == 0 else f"port {e}"
                 print(f"{c:>6} {e:>3}  {label}")
         return 0
 
@@ -994,7 +1006,7 @@ def _main(argv):
         tc = open_window("timecode")
         print(tc.describe())
         src = tc.source()
-        print(f"source  {src}  {'Off' if src == 0 else IO_PORTS[src - 1] if src <= len(IO_PORTS) else '?'}")
+        print(f"source  {src}  {'Off' if src == 0 else f'port {src}'}")
         frames, low, high, samples, signal, locked = tc.read_frame()
         print(f"signal  {'yes' if signal else 'no'}   locked  {'yes' if locked else 'no'}")
         t = mixer_timecode.decode_ltc(low, high)

@@ -15,6 +15,8 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:${THISDIR}/../fpgamixer-bridge-core
 SRC_URI = " \
     file://fpgamixer-usbhost-bridge.c \
     file://bridge_core.c \
+    file://pcmpool.c \
+    file://pcmpool.h \
     file://bridge_core.h \
     file://bridge_convert.h \
     file://bridge_watch.h \
@@ -33,7 +35,7 @@ DEPENDS = "alsa-lib libsamplerate0"
 
 do_compile() {
     ${CC} ${CFLAGS} ${LDFLAGS} -Wall -Wextra -O2 -I${S} -o fpgamixer-usbhost-bridge \
-        ${S}/fpgamixer-usbhost-bridge.c ${S}/bridge_core.c ${S}/bridge_rate_src.c \
+        ${S}/fpgamixer-usbhost-bridge.c ${S}/bridge_core.c ${S}/pcmpool.c ${S}/bridge_rate_src.c \
         -lasound -lsamplerate -lpthread -lm
     ${CC} ${CFLAGS} ${LDFLAGS} -Wall -Wextra -O2 -I${S} -o fpgamixer-rate-test \
         ${S}/test_bridge_rate.c ${S}/bridge_rate_src.c -lsamplerate -lm

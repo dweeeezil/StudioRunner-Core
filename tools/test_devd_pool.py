@@ -8,12 +8,12 @@ long random plug / unplug run that checks they always hold.
 
 import os
 import random
+import re
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devd_pool as P                                # noqa: E402
-import mixer_hw                                      # noqa: E402
 
 M2, BIG, MIC, DAC = "usb:m2", "usb:big", "usb:mic", "usb:dac"
 
@@ -29,11 +29,18 @@ class TodaysPool(unittest.TestCase):
     def setUp(self):
         self.p = P.Pool(P.TODAY)
 
-    def test_the_segments_are_mixer_hws_port_map(self):
+    def test_the_segments_are_tc1s_port_map(self):
         ports = [s for seg in P.TODAY for s in seg.ports()]
-        self.assertEqual(ports, list(range(1, len(mixer_hw.IO_PORTS) + 1)))
-        for seg, word in zip(P.TODAY, ("Analog", "USB", "AVB")):
-            self.assertTrue(all(mixer_hw.IO_PORTS[p - 1].startswith(word) for p in seg.ports()), seg.name)
+        self.assertEqual(ports, list(range(1, 21)))
+        self.assertEqual([(s.name, s.first, s.count) for s in P.TODAY],
+                         [("usbhost", 1, 4), ("computer", 5, 8), ("network", 13, 8)])
+
+    def test_d3_is_the_tops_pool(self):
+        """D3's one segment is every port of the pool: fpgamixer_top's P."""
+        top = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "rtl",
+                                "fpgamixer_top.sv")).read()
+        n = int(re.search(r"localparam int P\s*=\s*(\d+);", top)[1])
+        self.assertEqual([(s.first, s.count, s.link) for s in P.D3], [(1, n, "")])
 
     def test_the_fixed_devices(self):
         self.assertEqual(blocks(self.p.arrive("computer", "usbDevice", 8, 8)), ("computer", [5, 8], [5, 8]))

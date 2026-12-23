@@ -239,29 +239,29 @@ class Synthetic(unittest.TestCase):
         return st, states
 
     def test_table(self):
-        for source, fps, drop, hour in ((1, 30.0, 0, 1), (2, 29.97, 1, 0), (3, 25.0, 0, 1), (4, 23.976, 0, 1),
-                                        (7, 24.0, 0, 1), (20, 24.0, 0, 1)):
+        for source, fps, drop, hour in ((17, 30.0, 0, 1), (18, 29.97, 1, 0), (19, 25.0, 0, 1), (20, 23.976, 0, 1),
+                                        (7, 24.0, 0, 1), (192, 24.0, 0, 1)):
             st, _ = self.run_source(source, 2.0)
             self.assertEqual((st.state, st.fps, st.drop, st.hours), (tc.STATE_RUNNING, fps, drop, hour), source)
 
     def test_off(self):
         self.assertEqual(self.run_source(0, 0.5)[0].state, tc.STATE_OFF)
 
-    def test_usb1_never_has_timecode(self):
-        st, states = self.run_source(5, 2.0)
+    def test_the_computers_1_never_has_timecode(self):
+        st, states = self.run_source(1, 2.0)
         self.assertEqual(st, tc.Status(tc.STATE_NO_TIMECODE, 0, 0, 0, 0, 0.0, 0))
         self.assertEqual({s.state for s in states}, {tc.STATE_NO_TIMECODE})
 
-    def test_usb2_runs_and_stops(self):
-        running = self.run_source(6, 4.5)[0]
+    def test_the_computers_2_runs_and_stops(self):
+        running = self.run_source(2, 4.5)[0]
         self.assertEqual(running.state, tc.STATE_RUNNING)
-        stopped = self.run_source(6, 6.5)[0]
+        stopped = self.run_source(2, 6.5)[0]
         self.assertEqual(stopped.state, tc.STATE_NO_TIMECODE)
         self.assertEqual((stopped.hours, stopped.seconds), (2, 4))       # held
-        self.assertEqual(self.run_source(6, 9.0)[0].state, tc.STATE_RUNNING)
+        self.assertEqual(self.run_source(2, 9.0)[0].state, tc.STATE_RUNNING)
 
-    def test_analog2_crosses_a_dropped_minute(self):
-        st, states = self.run_source(2, 11.0)
+    def test_input2_crosses_a_dropped_minute(self):
+        st, states = self.run_source(18, 11.0)
         labels = {(s.minutes, s.seconds, s.frames) for s in states if s.state == tc.STATE_RUNNING}
         self.assertIn((59, 59, 29), labels)
         self.assertEqual((st.hours, st.minutes), (1, 0))                 # 01:00 keeps ;00 and ;01: tens of minutes

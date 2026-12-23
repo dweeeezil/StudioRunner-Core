@@ -1,0 +1,86 @@
+[
+ {
+  "name": "P from 8 bits",
+  "file": "tools/mixer_hw.py",
+  "old": "self.ports = self.config & 0xFFFF\n        self.frame_log2",
+  "new": "self.ports = self.config & 0xFF\n        self.frame_log2"
+ },
+ {
+  "name": "LEAD from the wrong byte",
+  "file": "tools/mixer_hw.py",
+  "old": "self.lead = self.config >> 24",
+  "new": "self.lead = (self.config >> 16) & 0xFF"
+ },
+ {
+  "name": "the words one register early",
+  "file": "tools/mixer_hw.py",
+  "old": "vals = {n: self.rd(0x104 + 4 * k) for k, n in enumerate(self.WORDS)}",
+  "new": "vals = {n: self.rd(0x100 + 4 * k) for k, n in enumerate(self.WORDS)}"
+ },
+ {
+  "name": "two words swapped",
+  "file": "tools/mixer_hw.py",
+  "old": "\"tx_written\", \"tx_dropped\", \"tx_overruns\"",
+  "new": "\"tx_dropped\", \"tx_written\", \"tx_overruns\""
+ },
+ {
+  "name": "the ring as its log",
+  "file": "tools/mixer_hw.py",
+  "old": "vals[\"ring\"] = 1 << self.rd(self.REG_RING_LOG2)",
+  "new": "vals[\"ring\"] = self.rd(self.REG_RING_LOG2)"
+ },
+ {
+  "name": "enabled from busy",
+  "file": "tools/mixer_hw.py",
+  "old": "vals[\"enabled\"], vals[\"busy\"] = bool(st & 1), bool(st & 2)",
+  "new": "vals[\"enabled\"], vals[\"busy\"] = bool(st & 2), bool(st & 2)"
+ },
+ {
+  "name": "no pool reads as 0 ports",
+  "file": "tools/mixer_hw.py",
+  "old": "    except WindowAbsent:\n        return None\n",
+  "new": "    except WindowAbsent:\n        return 0\n"
+ },
+ {
+  "name": "health: the pool always running",
+  "file": "tools/mixer_hw.py",
+  "old": "f\"{'running' if v['enabled'] else 'NOT ENABLED'}\")",
+  "new": "f\"{'running'}\")"
+ },
+ {
+  "name": "ctl: the ring as its log",
+  "file": "tools/mixer_hw.py",
+  "old": "\"ring\": 1 << self.rd(self.REG_RING_LOG2), \"irq_period\"",
+  "new": "\"ring\": self.rd(self.REG_RING_LOG2), \"irq_period\""
+ },
+ {
+  "name": "ctl: the high base word ignored",
+  "file": "tools/mixer_hw.py",
+  "old": "\"tx_base\": self.rd(0x10C) | self.rd(0x110) << 32}",
+  "new": "\"tx_base\": self.rd(0x110)}"
+ },
+ {
+  "name": "the patch not checked against the pool",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        if w.ports != (ports if ports is not None else ip.ports):",
+  "new": "        if w.ports != ip.ports:"
+ },
+ {
+  "name": "the patches not checked against each other",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        if w.ports != (ports if ports is not None else ip.ports):",
+  "new": "        if ports is not None and w.ports != ports:"
+ },
+ {
+  "name": "timecode not checked against the pool",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        if ports is not None and w.ports != ports:\n            log(",
+  "new": "        if False:\n            log("
+ },
+ {
+  "name": "timecode refused without the pool",
+  "file": "tools/osc_mixer_server.py",
+  "old": "        if ports is not None and w.ports != ports:\n            log(",
+  "new": "        if w.ports != ports:\n            log("
+ }
+]

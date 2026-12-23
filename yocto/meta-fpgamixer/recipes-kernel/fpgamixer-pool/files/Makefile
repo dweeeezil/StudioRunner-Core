@@ -1,4 +1,4 @@
-obj-m := fpgamixer-link-card.o
+obj-m := fpgamixer-pool.o
 
 SRC := $(shell pwd)
 

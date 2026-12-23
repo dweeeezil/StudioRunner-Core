@@ -245,10 +245,12 @@ class Registers(unittest.TestCase):
 
     def test_windows_map(self):
         """The address map mirrors assign_bd_address (create_project.tcl):
-        link #2's status window at 0x8000_4000 is a LinkStatHW; the Phase 12
-        bus layer at 0x8000_5000..8000 (decision L6); no two windows share a
-        base."""
-        self.assertEqual(mixer_hw.WINDOWS["linkstat2"], (0x8000_4000, mixer_hw.LinkStatHW))
+        the port pool's two windows at 0x8001_6000 / 7000 (D3; the link
+        windows are gone); the Phase 12 bus layer at 0x8000_5000..8000
+        (decision L6); no two windows share a base."""
+        self.assertEqual(mixer_hw.WINDOWS["poolctl"], (0x8001_6000, mixer_hw.PoolCtlHW))
+        self.assertEqual(mixer_hw.WINDOWS["poolstat"], (0x8001_7000, mixer_hw.PoolStatHW))
+        self.assertFalse([n for n in mixer_hw.WINDOWS if n.startswith("linkstat")])
         self.assertEqual(mixer_hw.WINDOWS["busmatrix"], (0x8000_5000, mixer_hw.MatrixHW))
         self.assertEqual(mixer_hw.WINDOWS["inlevel"], (0x8000_6000, mixer_hw.InputLevelHW))
         self.assertEqual(mixer_hw.WINDOWS["buslevel"], (0x8000_7000, mixer_hw.BusLevelHW))
@@ -383,10 +385,11 @@ class BusLayer(unittest.TestCase):
 class Health(unittest.TestCase):
     """Hardening T4: health_lines over fake windows (no /dev/mem)."""
 
-    class Link:
+    class Pool:
         def read_all(self):
-            return {"frames_rx": 10, "frames_tx": 11, "underruns": 0, "starved": 2, "overruns": 0,
-                    "tid_errors": 0, "rx_fill_low": 3, "rx_fill_high": 9, "rx_running": True}
+            v = {n: k for k, n in enumerate(mixer_hw.PoolStatHW.WORDS)}
+            v.update(enabled=True, busy=False, ring=1024)
+            return v
 
     class Clock:
         nominal = 12_288_000
@@ -412,7 +415,7 @@ class Health(unittest.TestCase):
             return [0, 13, 0, 7][c]
 
     def test_lines_and_absent_windows(self):
-        windows = {"linkstat": self.Link(), "linkstat2": self.Link(), "mclk": self.Clock(),
+        windows = {"poolstat": self.Pool(), "mclk": self.Clock(),
                    "mclkctl": self.Steer(), "inpatch": self.Patch()}
 
         def open_fn(name):
@@ -420,12 +423,18 @@ class Health(unittest.TestCase):
                 raise mixer_hw.WindowAbsent(name)
             return windows[name]
         lines = mixer_hw.health_lines(open_fn)
-        self.assertEqual(lines[0], "link3 (USB host): absent (WindowAbsent)")
-        self.assertEqual(lines[1], "link1 (USB device): rx 10 tx 11 underruns 0 starved 2 overruns 0 "
-                                   "tid_errors 0 fill 3..9 running")
-        self.assertTrue(lines[3].startswith("mclk: +10.010 ppm vs gPTP"), lines[3])
-        self.assertEqual(lines[4], "steer: +1.2500 ppm, locked, dropped 0")
-        self.assertEqual(lines[5:], ["inpatch: 2 of 4 channels patched", "outpatch: absent (WindowAbsent)"])
+        self.assertEqual(lines[0], "pool: frames 0 irqs 3 ring 1024, rx fetched 4 skipped 5 late 6 "
+                                   "stale 7 errors 8, tx written 9 dropped 10 overruns 11 errors 12, "
+                                   "axi rd 13 wr 14 running")
+        self.assertTrue(lines[1].startswith("mclk: +10.010 ppm vs gPTP"), lines[1])
+        self.assertEqual(lines[2], "steer: +1.2500 ppm, locked, dropped 0")
+        self.assertEqual(lines[3:], ["inpatch: 2 of 4 channels patched", "outpatch: absent (WindowAbsent)"])
+        off = self.Pool()
+        off.read_all = lambda v=off.read_all(): {**v, "enabled": False}
+        windows["poolstat"] = off
+        self.assertTrue(mixer_hw.health_lines(open_fn)[0].endswith(" NOT ENABLED"))
+        del windows["poolstat"]
+        self.assertEqual(mixer_hw.health_lines(open_fn)[0], "pool: absent (WindowAbsent)")
 
 
 class Patch(BusLayer):
@@ -453,21 +462,29 @@ class Patch(BusLayer):
         with self.assertRaises(IndexError):
             p.set_entries({20: 1})
 
-    def test_io_ports_match_the_port_map(self):
-        self.assertEqual(len(mixer_hw.IO_PORTS), 20)
-        self.assertEqual((mixer_hw.IO_PORTS[0], mixer_hw.IO_PORTS[4], mixer_hw.IO_PORTS[12],
-                          mixer_hw.IO_PORTS[19]), ("Analog 1", "USB 1", "AVB 1", "AVB 8"))
+    def test_the_ports_must_be_the_pools(self):
+        """D3: the patch's port count is the pool's P (poolstat CONFIG);
+        without the pool (an older bitstream), the two patch windows'."""
+        self.build(self.paths)                                         # no pool: 20 = 20
+        self.paths["poolstat"] = make_window_file(0x5053_5001, 0x020A_0014)   # tearDown removes it
+        self.build(self.paths)                                         # P 20
+        with open(self.paths["poolstat"], "r+b") as f:
+            f.seek(4)
+            f.write(struct.pack("<I", 0x020A_00C0))                    # P 192
+        with self.assertRaises(RuntimeError) as cm:
+            self.build(self.paths)
+        self.assertIn("20 I/O ports, the port pool 192", str(cm.exception))
 
     def test_patch_seeds_nothing_and_pushes_the_stored_table(self):
         from mixer_state import MixerState
         b = self.build(self.paths)
         self.assertEqual(b["inputChannel"].describe()[0].modules, ("level", "source", "vgroup", "name", "color"))
         import mixer_devices
-        from test_osc_mixer_server import ep
+        from test_osc_mixer_server import ep, d3_port
         saved = self.srv.DEVICES                                        # D1: endpoints -> ports
         self.addCleanup(setattr, self.srv, "DEVICES", saved)
         self.srv.DEVICES = mixer_devices.DeviceTable(log=lambda m: None)
-        self.srv.DEVICES.update(mixer_devices.SimDevices().report())     # endpoint ep(p) on port p
+        self.srv.DEVICES.update(mixer_devices.SimDevices().report())     # endpoint ep(p) on port d3_port(p)
         for zone, key in (("inputChannel", "inputs"), ("outputChannel", "outputs")):
             b[zone].patch.set_options(self.srv.DEVICES.options(key))
         state = MixerState("mixer", None)
@@ -475,10 +492,10 @@ class Patch(BusLayer):
         for backend in b.values():
             backend.seed_and_push(state)
         self.assertEqual([reg(self.paths["inpatch"], 0x100 + 4 * c) for c in range(20)], [0] * 20)
-        self.assertEqual(reg(self.paths["outpatch"], 0x100 + 4 * 2), 7)  # the endpoint's port
+        self.assertEqual(reg(self.paths["outpatch"], 0x100 + 4 * 2), d3_port(7))  # the endpoint's port
         self.assertIsNone(state.get("inputChannel/0/source", default=None))   # nothing seeded
         b["inputChannel"].apply("5", "source", float(ep(13)))
-        self.assertEqual(reg(self.paths["inpatch"], 0x100 + 4 * 5), 13)
+        self.assertEqual(reg(self.paths["inpatch"], 0x100 + 4 * 5), d3_port(13))
 
     def test_without_patch_windows_no_patch(self):
         paths = {k: v for k, v in self.paths.items() if k not in mixer_hw.PATCH}
@@ -494,7 +511,7 @@ class Patch(BusLayer):
         self.paths["inpatch"] = make_window_file(self.PATCH_ID, 0x14180005)  # 24 ports
         with self.assertRaises(RuntimeError) as cm:
             self.build(self.paths)
-        self.assertIn("24 I/O ports", str(cm.exception))
+        self.assertIn("20 I/O ports, the input patch 24", str(cm.exception))
 
 
 @unittest.skipIf(os.name == "nt", "mmap with Linux flags")
@@ -709,37 +726,68 @@ class Meters(unittest.TestCase):
 
 
 @unittest.skipIf(os.name == "nt", "mmap with Linux flags")
-class LinkStat(unittest.TestCase):
-    """The Phase 8 link status window, against a fake 4 KB file."""
+class PoolStat(unittest.TestCase):
+    """The port pool's windows (D3), against fake 4 KB files."""
 
     def setUp(self):
-        self.path = make_window_file(ident=0x4C4B5001, config=0x08080040)
-        words = [1000, 999, 2, 50, 3, 0, 17, 9, 24, 1]          # see LinkStatHW.WORDS
+        self.path = make_window_file(ident=0x5053_5001, config=0x020A_00C0)
+        self.addCleanup(os.unlink, self.path)
         with open(self.path, "r+b") as f:
-            f.seek(mixer_hw.REG_COMMITS)
-            f.write(struct.pack("<I", 1234))
-            f.seek(mixer_hw.REG_COEF0)
-            f.write(struct.pack(f"<{len(words)}I", *words))
-
-    def tearDown(self):
-        os.unlink(self.path)
+            f.seek(0x104)
+            f.write(struct.pack("<15I", *range(100, 115)))
+            f.seek(0x140)
+            f.write(struct.pack("<II", 1, 10))
 
     def test_header_and_words(self):
-        ls = mixer_hw.LinkStatHW(0, dev=self.path)
-        self.assertEqual((ls.n_rx, ls.n_tx, ls.fifo_words), (8, 8, 64))
-        v = ls.read_all()
-        self.assertEqual(v["frames_rx"], 1000)
-        self.assertEqual(v["starved"], 50)
-        self.assertEqual((v["rx_fill"], v["rx_fill_low"], v["rx_fill_high"]), (17, 9, 24))
-        self.assertTrue(v["rx_running"])
-        self.assertEqual(v["snapshots"], 1234)
-        self.assertEqual(ls.status(), {"snapshots": 1234})
+        ps = mixer_hw.PoolStatHW(0, dev=self.path)
+        self.assertEqual((ps.ports, ps.frame_log2, ps.lead), (192, 10, 2))
+        v = ps.read_all()
+        # the address map (pcm_pool_regs_axil.sv, discovery proposal sec. 15.2), 0x104 on
+        names = ("frames rx_next tx_last irqs rx_fetched rx_skipped rx_late rx_stale rx_errors "
+                 "tx_written tx_dropped tx_overruns tx_errors rd_errors wr_errors").split()
+        self.assertEqual({n: v[n] for n in names}, {n: 100 + k for k, n in enumerate(names)})
+        self.assertEqual((v["enabled"], v["busy"], v["ring"]), (True, False, 1024))
+        self.assertEqual(ps.status(), {"enabled": True, "frames": 100})
+        self.assertEqual(mixer_hw.io_ports(lambda name: ps), 192)
 
-    def test_matrix_id_refused(self):
-        os.unlink(self.path)
-        self.path = make_window_file()                           # a matrix window
+    def test_more_than_255_ports(self):
+        with open(self.path, "r+b") as f:
+            f.seek(4)
+            f.write(struct.pack("<I", 0x020A_0100))
+        self.assertEqual(mixer_hw.PoolStatHW(0, dev=self.path).ports, 256)
+
+    def test_the_timecode_window_must_have_the_pools_ports(self):
+        import osc_mixer_server as srv
+        tc = make_window_file(ident=0x5443_5001, config=0xC0)
+        self.addCleanup(os.unlink, tc)
+        real_open = mixer_hw.open_window
+        self.addCleanup(setattr, mixer_hw, "open_window", real_open)
+        mixer_hw.open_window = fake_windows({"timecode": tc, "poolstat": self.path})
+        self.assertIsNotNone(srv.build_timecode_source(True, None))          # 192 and 192
+        mixer_hw.open_window = fake_windows({"timecode": tc})
+        self.assertIsNotNone(srv.build_timecode_source(True, None))          # no pool: not checked
+        with open(self.path, "r+b") as f:
+            f.seek(4)
+            f.write(struct.pack("<I", 0x020A_0014))                         # P 20
+        mixer_hw.open_window = fake_windows({"timecode": tc, "poolstat": self.path})
+        self.assertIsNone(srv.build_timecode_source(True, None))
+
+    def test_no_pool_no_count(self):
+        def absent(name):
+            raise mixer_hw.WindowAbsent(name)
+        self.assertIsNone(mixer_hw.io_ports(absent))
+
+    def test_ids(self):
         with self.assertRaises(RuntimeError):
-            mixer_hw.LinkStatHW(0, dev=self.path)
+            mixer_hw.PoolCtlHW(0, dev=self.path)                 # the status window's ID
+        ctl = make_window_file(ident=0x5043_5001, config=0x020A_00C0)
+        self.addCleanup(os.unlink, ctl)
+        with open(ctl, "r+b") as f:
+            f.seek(0x100)
+            f.write(struct.pack("<8I", 1, 0x4000_0000, 0, 0x4010_0000, 0, 10, 48, 1))
+        s = mixer_hw.PoolCtlHW(0, dev=ctl).status()
+        self.assertEqual((s["enabled"], s["ring"], s["irq_period"], s["rx_base"], s["tx_base"]),
+                         (True, 1024, 48, 0x4000_0000, 0x4010_0000))
 
 
 class MediaClock(unittest.TestCase):
