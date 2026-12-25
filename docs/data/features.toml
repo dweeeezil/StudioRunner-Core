@@ -277,7 +277,7 @@ phase = "D"
 status = "wip"
 since = 2026-12-21
 evidence = "docs/discovery_proposal_2026-12-15.md"
-notes = "D1 (devd, any class-compliant USB device, endpoints, the devices API) and D2 (the board as AVDECC controller: AVB devices by MAC, automatic connects, device/connect) are on the board, D2 benched in image d2c-avb-20261222. D3 (the wide DMA link and the 192-port pool, proposal sec. 15) decided 2026-12-22 (PQ1-PQ3); stage 1, the pool link RTL with its testbench and mutants, built; not in a bitstream yet. D4-D6 not started."
+notes = "D1 (devd, any class-compliant USB device, endpoints, the devices API) and D2 (the board as AVDECC controller: AVB devices by MAC, automatic connects, device/connect) are on the board, D2 benched in image d2c-avb-20261222. D3 (the wide DMA link and the 192-port pool, proposal sec. 15) decided 2026-12-22 (PQ1-PQ3); stages 1-3 built (the pool link RTL, bitstream d3chk; the fpgamixer-pool driver, libpcmpool, the bridges, devd's ports files); image d3-pool-20261223 checked inside, bench next. D4-D6 not started."
 
 [[feature]]
 id = "delay"

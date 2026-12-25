@@ -355,3 +355,11 @@ state = "on-board"
 md5 = "9bbc52b7c675e7c52d5359007766f47b"
 doc = "docs/dynamics_proposal_2026-11-22.md"
 purpose = "d2c with the dynamics pool (compressor, expander, gate; sidechain keys; the dyn meter); bitstream dy1chk"
+
+[[image]]
+name = "d3-pool-20261223"
+date = 2026-12-23
+state = "not-flashed"
+md5 = "3a370fc5502ce97b995dd7c5386c6eff"
+doc = "docs/discovery_proposal_2026-12-15.md"
+purpose = "D3: the 192-port pool (pcm_pool_link on HPC0, the fpgamixer-pool driver, libpcmpool); all three bridges on the pool, ports by devd; bitstream d3chk, on dy1's dynamics"

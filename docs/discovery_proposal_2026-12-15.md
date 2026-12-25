@@ -1297,7 +1297,7 @@ The state can be saved before flashing and put back after, as for `dy1`. The rou
 
   The first try failed timing on the pool link's enable crossing. Its `set_max_delay -datapath_only` had no `-from` (Vivado ignores it then), so `rw_flat_reg[0]` → `en_m_s_reg[0]` was timed as a normal path (−3.568 ns). Now the crossing starts at a register of its own, `en_q` (on `aclk`, `DONT_TOUCH`), and the constraint names it. The `pool` testbench passes with the change.
 
-**Stage 3 (2026-12-22): Linux, the bridges, devd, the server.** Uncommitted.
+**Stage 3 (2026-12-22): Linux, the bridges, devd, the server.** Committed as `310a58f`.
 
 - **The driver, `fpgamixer-pool`** (`recipes-kernel/fpgamixer-pool`, ~300 lines; `fpgamixer-link-card` is removed):
   - A platform driver for `compatible = "fpgamixer,pcm-pool"`, with `reg-names` `ctl` and `stat`. It checks both IDs and the frame size.
@@ -1344,3 +1344,45 @@ The state can be saved before flashing and put back after, as for `dy1`. The rou
   - `gen-machine-conf`, the image, and the check inside it;
   - the driver, the units and the ports files on real hardware;
   - the bench.
+
+### 15.12 Stage 4: the image and its bench
+
+**Stage 4 (2026-12-23): the SDT, the image, the check inside.** Stage 3 is committed as `310a58f`.
+
+- **The SDT, by hand from `d3chk`'s XSA**, the way dy1's was made: dy1's SDT with only what the XSAs differ in.
+  - The two XSAs' `psu_init` files are byte-identical; HPC0 is 128-bit and `pl_ps_irq0` is used in both. The hwh address maps differ by exactly: the three `LINK*STAT` windows and the three formatters (and their HPC0 ranges) gone, `M_AXI_POOLCTL` at `0x8001_6000` and `M_AXI_POOLSTAT` at `0x8001_7000` added, `S_AXI_POOL` on HPC0. `pool_irq` is `EDGE_RISING`.
+  - In the SDT: `fpgamixer_d3chk.bit` (MD5 `3a1698124d0636b88ec70484245ba605`) in place of `dy1chk`; `pl.dtsi`'s `firmware-name` and the formatter nodes (and `misc_clk_0`, only their `aud_mclk`); `pcw.dtsi`'s `LINK*STAT` nodes out and `POOLCTL` / `POOLSTAT` nodes in; their lines in `system-top.dts`'s four ranges lists (24 out, 8 in). A `diff -r` against dy1's SDT shows these and nothing else.
+  - On the VM, dy1's SDT and machine conf are kept as `~/edf/sdt.dy1`, `conf/machine/genesys-zu3eg.conf.dy1` and `conf/dts.dy1`.
+- **The build:** `gen-machine-conf` (a new SDT always needs it), then `edf-linux-disk-image` and `xilinx-bootbin`: 15,101 tasks, all succeeded, 7.5 minutes; 23 warnings of the kinds dy1 had.
+- **A fix from the build:** `fpgamixer-avb-engine.service` and `fpgamixer-usb-bridge.service` restart every 1 s and 5 s until devd has written their ports file. systemd's default start limit (5 starts in 10 s) could stop the AVB engine for good if devd is slow at boot. Both now have `StartLimitIntervalSec=0`, as `fpgamixer-usbhost-bridge@` had. Rebuilt; it is in the image.
+- **The image:** `d3-pool-20261223` (`build/sd/d3-pool-20261223.wic.xz`, 108,969,800 bytes, MD5 `3a370fc5502ce97b995dd7c5386c6eff`, the same on the VM and the PC). `VERSION` reads `bc5c71a-dirty`: the tree that became `310a58f`.
+- **The check inside** (`xz -t`, the partitions, boot.bin, the device trees, the rootfs):
+  - **boot.bin:** all 6 distinctive pieces of `d3chk.bit` found, none of `dy1chk.bit`; the deployed bitstream's MD5 is the SDT's. (The checker first said 3 of 6. It byte-swapped pieces that didn't start on a word boundary. With the pieces word-aligned it is 6 of 6, and dy1's still 0.)
+  - **Both device trees in boot.bin:** `M_AXI_POOLCTL@80016000` and `M_AXI_POOLSTAT@80017000` present (the nodes `mixer_hw` looks a window up by); `DYNPOOL` and `TIMECODE` present; no `LINK*STAT`, no formatter, no link card; `firmware-name = "fpgamixer_d3chk.bit.bin"`. The pool node: `fpgamixer-pool@80016000`, `compatible = "fpgamixer,pcm-pool"`, both windows by `reg-names` `ctl` and `stat`, `interrupts = <0 0x59 1>` (SPI 89, edge rising), its `interrupt-parent` the GIC-400 at `f9010000`.
+  - **The rootfs:** `e2fsck` clean. `fpgamixer-pool.ko` in `updates/` (vermagic the image's kernel); `modules.alias` has `of:N*T*Cfpgamixer,pcm-pool`, so udev loads it at boot; no link-card module. The four bridges (usb, usbhost, avb-bridge, avb-engine) all open `/dev/fpgamixer-pool` and take `pool:N`; the AVB engine needs only libc. The units: `EnvironmentFile=/run/fpgamixer/ports/network.env` (AVB engine) and `computer.env` (usb), `ExecStart=… $POOL_ARGS`, `StartLimitIntervalSec=0` on all three.
+- **Not checked before the bench:** anything that needs the hardware (the driver's probe, the interrupt, the DMA), and the bridges' timing on the real pool.
+
+**The bench, for the user (about 20 minutes).** This replaces §15.8's list with the commands.
+
+Before flashing:
+- Keep dy1's card as the fallback: `dy1-dynamics-20261222` (or `d2c-avb-20261222`).
+- A flashed card starts blank. Store the mix first if you want it back.
+- AVB stops while the board is off. The Mac may need its known untick and re-tick afterwards.
+- At boot, `fpgamixer-usb-bridge` and `fpgamixer-avb-engine` may restart a few times while they wait for devd's ports files. After boot they should not restart again.
+
+1. **Flash and boot** `build/sd/d3-pool-20261223.wic.xz`. On the PC, forget the board's old host key: `ssh-keygen -R 10.0.0.2`.
+2. **The pool:**
+   `ssh -t amd-edf@10.0.0.2 'lsmod | grep fpgamixer; ls -l /dev/fpgamixer-pool; sudo journalctl -b -k --no-pager | grep -i fpgamixer-pool; sudo python3 /usr/lib/fpgamixer/mixer_hw.py pool 2'`
+   Expect: `fpgamixer_pool` loaded; `/dev/fpgamixer-pool` (crw-rw----); the probe line `192 ports, rings of 1024 frames at … / …, irq every 48 frames`; `frames` and `rx_next` / `tx_last` about 48000/s, `irqs` about 1000/s; no `<-` marks; `ring 1024 frames, enabled`.
+3. **The ports and the devices:**
+   `ssh -t amd-edf@10.0.0.2 'cat /run/fpgamixer/ports/computer.env /run/fpgamixer/ports/network.env; sudo fpgamixer-health'`
+   Expect: `POOL_ARGS=-l pool:1 -L pool:1` and `POOL_ARGS=-l pool:9 -L pool:9`; every unit active; the M2 2 + 2 and the 18i20 20 + 20 with ports from 17 on, none "no room"; one pool line, no trouble.
+4. **The computer:** play from the Mac to the board over USB. The app's meters move.
+5. **AVB with the Mac,** as before (untick and re-tick if it doesn't come).
+6. **Listen:** route a source (the Mac, over USB or AVB) through a channel to the M2's outputs, and hear it. **The first path to listen on.**
+7. **The dynamics by ear,** deferred from dy1. In `python tools\osc_console.py --host 10.0.0.2 --tcp-port 8000 --udp-port 8001`:
+   - `/mixer/set/inputChannel/0/inserts "dyn"` (use the channel from step 6). The echo gives `dyn:N`.
+   - `/mixer/set/dyn/N/dyn_threshold -40` and `/mixer/set/dyn/N/dyn_ratio 8`: a hard compressor. It is heard, and the app's dyn meter shows the reduction.
+   - `/mixer/set/dyn/N/dyn_on 0`, then `1`: bypass and back.
+   - `/mixer/set/inputChannel/0/inserts ""`: removed, the original sound.
+8. **After about 10 minutes:** `ssh -t amd-edf@10.0.0.2 'sudo fpgamixer-health; sudo python3 /usr/lib/fpgamixer/mixer_hw.py pool 10'`. Expect no trouble marks, no late or lost frames, and each bridge's 10 s line clean (no xruns).

@@ -897,7 +897,6 @@ def _main(argv):
     if cmd == "mclk":
         # mclk           one reading: the last interval
         # mclk <sec>     watch for <sec> seconds: every interval, then the mean
-        import time
         mc = open_window("mclk")
         v = mc.read_all()
         alive = mc.ref_alive(v)
